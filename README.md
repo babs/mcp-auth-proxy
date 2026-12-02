@@ -277,7 +277,8 @@ ordering) live in [`specs.md`](./specs.md).
 - **Structured logs** — zap, JSON in production, console on a TTY.
   Every request carries a `request_id` (in the log AND the
   `X-Request-Id` response header — inbound is stripped). Authenticated
-  requests carry `sub` and `email`.
+  requests carry `sub` and `email`; requests with a `User-Agent` carry
+  `user_agent` (printable ASCII only, capped at 256 bytes).
 - **Metrics** — Prometheus on a dedicated port (`:9090`, loopback-only
   by default). Series families:
   - `mcp_auth_tokens_issued_total{grant_type}`

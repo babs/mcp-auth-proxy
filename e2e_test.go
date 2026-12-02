@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -205,6 +206,10 @@ type testProxyOptions struct {
 	// cimdAllowedHosts wires CIMD_ALLOWED_HOSTS into /token; the resolver
 	// above carries its own copy for /authorize.
 	cimdAllowedHosts config.CIMDHostAllowlist
+	// accessLog receives the access log (nil = zap.NewNop()), filtered
+	// by accessLogSkipRE (ACCESS_LOG_SKIP_RE).
+	accessLog       *zap.Logger
+	accessLogSkipRE *regexp.Regexp
 }
 
 func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *mockMCPServer, proxyBaseURL string, renderConsent bool, opts ...testProxyOptions) http.Handler {
@@ -268,7 +273,11 @@ func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *moc
 	// The production middleware chain, not a bare router: the error
 	// page's CSP has to override the securityHeaders baseline, and only
 	// this chain puts that baseline there.
-	baseMiddleware(r, zap.NewNop(), &config.Config{})
+	accessLog := opt.accessLog
+	if accessLog == nil {
+		accessLog = zap.NewNop()
+	}
+	baseMiddleware(r, accessLog, &config.Config{AccessLogSkipRE: opt.accessLogSkipRE})
 	registerDiscoveryRoutes(r, proxyBaseURL, "/mcp", "", nil, cfg.CIMDEnabled)
 	// The production wiring, not hand-mounted routes: the e2e suite must
 	// exercise the same router shape main builds (BrowserFacing markers
