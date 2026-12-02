@@ -3,7 +3,7 @@
 When the upstream OIDC IdP (Keycloak, Entra, Auth0, Okta, …) is
 unavailable, the proxy cannot complete new `/authorize` flows. Existing
 access tokens keep working for their 1h TTL; existing refresh tokens
-keep rotating for their 7d TTL **as long as the IdP is up when the
+keep rotating for their `REFRESH_TOKEN_TTL` (default 7 days) **as long as the IdP is up when the
 refresh happens** — but refresh does NOT call the IdP, it only
 consults the sealed refresh token and the local replay store. So a
 brief IdP outage has a smaller blast radius than you might expect.
@@ -120,7 +120,7 @@ Signals:
   not an attack.
 - Access tokens stop at `min(1h, IdP token expiry − 60 s)`, so a
   forwarding deployment loses service after at most that long, not
-  after 7 days.
+  after `REFRESH_TOKEN_TTL`.
 
 `mcp_auth_idp_refresh_total{result="rejected"}` is different: the IdP
 refused the grant (`invalid_grant`, `interaction_required`, …) and the

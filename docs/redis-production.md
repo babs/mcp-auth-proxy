@@ -80,9 +80,12 @@ because it widens the blast radius.
 
 ## Persistence
 
-`ClaimOnce` entries are short-lived (60s for codes, 7d for
-refresh_family_revoked markers); losing them on a Redis restart
-briefly weakens replay protection but doesn't corrupt any token.
+Code claims are short-lived (60s); refresh claims live until the
+rotated token's sealed expiry (at most the longest `REFRESH_TOKEN_TTL`
+in force for tokens still alive) and
+`refresh_family_revoked` markers a fixed 2160h (90 days). Losing them
+on a Redis restart weakens replay protection for those windows but
+doesn't corrupt any token.
 
 - **AOF fsync=everysec** — good balance; operator restarts lose at
   most 1s of claims, which doesn't meaningfully weaken the windows.
@@ -126,14 +129,29 @@ deployments fail. Consider one Redis per proxy deployment instead.
 
 Per pod, steady-state memory in Redis:
 
-- `authz_code:<uuid>` — 60s TTL, ~40 bytes/entry → negligible
-- `refresh:<uuid>` — 7d TTL, ~40 bytes/entry → a few MB per 10k
-  unique refresh tokens in the window
-- `refresh_family_revoked:<uuid>` — 7d TTL, only on compromise events
+- `authz_code:<uuid>` — 60s TTL → negligible
+- `refresh:<uuid>` — lives until the rotated token's sealed expiry, at
+  most the longest `REFRESH_TOKEN_TTL` in force for tokens still alive;
+  ~160 bytes per key (measured, default prefix)
+- `refresh_family_revoked:<uuid>` — fixed 2160h (90 days) TTL, only on
+  compromise events
 
-Even at 100k active refresh tokens, Redis sees on the order of 10 MB
-used for this proxy. A 128 MiB Redis instance is plenty for most
-deployments.
+Claim keys per active lineage ≈ `REFRESH_TOKEN_TTL` / access-token
+lifetime: one rotation per access-token lifetime, each key kept until
+the rotated token's sealed expiry. The access-token lifetime is 1h by
+default; with `UPSTREAM_FORWARD_IDP_TOKEN=true` it is
+`min(1h, IdP lifetime − 60 s)`, e.g. 4 min for 5-minute IdP tokens. At
+the default 168h and 1h that is ~168 keys per lineage; 1440h with
+4-minute IdP tokens is ~21,600. Multiply by the active lineages and
+~160 bytes per key (100k keys ≈ 16 MB): a lineage refreshing once per
+access-token lifetime at 168h holds 168 keys × 160 B ≈ 27 KB; clients
+that refresh earlier hold proportionally more.
+
+**`maxmemory-policy noeviction` is required.** An evicted claim key
+silently re-enables a rotated refresh token: its replay is no longer
+seen as reuse. With `noeviction` a full Redis fails writes, and the
+proxy fails closed (503 `replay_store_unavailable`) instead. Size
+`maxmemory` from the formula above.
 
 ## Monitoring
 

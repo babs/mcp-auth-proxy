@@ -8,7 +8,7 @@ import (
 )
 
 // defaultMemoryGCInterval is the cadence at which MemoryStore sweeps
-// expired entries. Small enough that family-revoked markers (7-day TTL)
+// expired entries. Small enough that family-revoked markers (fixed 2160h TTL)
 // don't accumulate on low-traffic instances, big enough that the mutex
 // is only held briefly and rarely.
 const defaultMemoryGCInterval = 30 * time.Second

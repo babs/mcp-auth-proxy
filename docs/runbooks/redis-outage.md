@@ -61,8 +61,8 @@ it keeps replay state in memory, per replica (log
 `replay_store_in_memory`). Scale to a single replica first, or a token
 used on one replica is not seen as spent by another.
 
-**Do not flip this switch on a production deployment.** The 60s +
-7-day replay windows are the specific attacker primitive the audit
+**Do not flip this switch on a production deployment.** The 60s code
+and `REFRESH_TOKEN_TTL` (default 7 days) refresh replay windows are the specific attacker primitive the audit
 was built to close. If you must keep the MCP service serving, accept
 the risk explicitly, document the window, and plan to flip back as
 soon as Redis returns.

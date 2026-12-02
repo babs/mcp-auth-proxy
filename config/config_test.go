@@ -2704,3 +2704,118 @@ func TestCIMDHostAllowlist_Allows(t *testing.T) {
 		}
 	}
 }
+
+// RTL-004-AC1, RTL-004-AC3: REFRESH_TOKEN_TTL parse, floor and cap.
+func TestLoad_RefreshTokenTTL(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    time.Duration
+		wantErr bool
+	}{
+		{raw: "", want: 168 * time.Hour},
+		{raw: "1h", want: time.Hour},
+		{raw: "1440h", want: 1440 * time.Hour},
+		{raw: "2160h", want: 2160 * time.Hour},
+		{raw: "59m", wantErr: true},
+		{raw: "2161h", wantErr: true},
+		{raw: "0", wantErr: true},
+		{raw: "-1h", wantErr: true},
+		{raw: "7d", wantErr: true},
+		{raw: "garbage", wantErr: true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("REFRESH_TOKEN_TTL", tc.raw)
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "REFRESH_TOKEN_TTL") {
+					t.Fatalf("Load = %v, want an error naming REFRESH_TOKEN_TTL", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.RefreshTokenTTL != tc.want {
+				t.Errorf("RefreshTokenTTL = %s, want %s", cfg.RefreshTokenTTL, tc.want)
+			}
+		})
+	}
+}
+
+// RTL-004-AC6: a TTL above 168h is refused on the bounded in-memory replay store.
+func TestLoad_RefreshTokenTTL_InMemoryReplayStore(t *testing.T) {
+	for _, tc := range []struct {
+		name, ttl, forward, redis string
+		wantErr                   bool
+	}{
+		{name: "in_memory_169h", ttl: "169h", forward: "true", wantErr: true},
+		{name: "in_memory_1440h", ttl: "1440h", forward: "true", wantErr: true},
+		{name: "in_memory_168h", ttl: "168h", forward: "true"},
+		{name: "in_memory_default", ttl: "", forward: "true"},
+		{name: "redis_1440h", ttl: "1440h", forward: "true", redis: "redis://localhost:6379/0"},
+		{name: "stateless_1440h", ttl: "1440h", forward: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("PROD_MODE", "false")
+			t.Setenv("REDIS_REQUIRED", "false")
+			t.Setenv("REDIS_URL", tc.redis)
+			t.Setenv("UPSTREAM_FORWARD_IDP_TOKEN", tc.forward)
+			t.Setenv("REFRESH_TOKEN_TTL", tc.ttl)
+			_, err := Load()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "REFRESH_TOKEN_TTL") || !strings.Contains(err.Error(), "REDIS_URL") {
+					t.Fatalf("Load = %v, want an error naming REFRESH_TOKEN_TTL and REDIS_URL", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+		})
+	}
+}
+
+// RTL-004-AC5: warn when a non-zero CLIENT_REGISTRATION_TTL is shorter
+// than an explicitly set REFRESH_TOKEN_TTL.
+func TestRefreshTTLWarnings(t *testing.T) {
+	const event = "refresh_token_ttl_exceeds_client_registration_ttl"
+	for _, tc := range []struct {
+		name, ttl, crt string
+		wantWarn       bool
+	}{
+		{name: "crt_unset_counts_as_168h", ttl: "1440h", wantWarn: true},
+		{name: "crt_shorter", ttl: "1440h", crt: "24h", wantWarn: true},
+		// RTL-004-AC5: an explicit value equal to the default still opts in.
+		{name: "ttl_explicit_default_crt_24h", ttl: "168h", crt: "24h", wantWarn: true},
+		{name: "crt_zero_never_expires", ttl: "1440h", crt: "0"},
+		{name: "crt_equal", ttl: "1440h", crt: "1440h"},
+		{name: "crt_longer", ttl: "1440h", crt: "2160h"},
+		{name: "ttl_at_crt_default", ttl: "168h"},
+		{name: "ttl_unset_crt_24h", crt: "24h"},
+		{name: "both_unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("REFRESH_TOKEN_TTL", tc.ttl)
+			t.Setenv("CLIENT_REGISTRATION_TTL", tc.crt)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got := cfg.RefreshTTLWarnings()
+			if !tc.wantWarn {
+				if len(got) != 0 {
+					t.Fatalf("RefreshTTLWarnings() = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Event != event ||
+				!strings.Contains(got[0].Reason, "REFRESH_TOKEN_TTL="+cfg.RefreshTokenTTL.String()) ||
+				!strings.Contains(got[0].Reason, "CLIENT_REGISTRATION_TTL="+cfg.ClientRegistrationTTL.String()) {
+				t.Fatalf("RefreshTTLWarnings() = %+v, want one %s naming both values", got, event)
+			}
+		})
+	}
+}

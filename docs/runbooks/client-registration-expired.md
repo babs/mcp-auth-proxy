@@ -57,8 +57,9 @@ that timestamp, every endpoint that re-validates the
 rejects with `invalid_client: client registration expired`.
 
 The lifetime is the `CLIENT_REGISTRATION_TTL` env var, default
-**7 days** (matches `refreshTokenTTL` so a client holding a
-still-valid refresh can always exchange it). Cap is 90 days.
+**7 days** (matches the default `REFRESH_TOKEN_TTL` so a client
+holding a still-valid refresh can always exchange it; with a longer
+`REFRESH_TOKEN_TTL`, raise this to at least that value or `0`). Cap is 90 days.
 Setting it to **`0`** disables expiry entirely (never expires).
 
 ## Known client-side root cause
@@ -148,10 +149,14 @@ no matter what the env var says now. Plan accordingly:
 
 ## Prevention
 
-- **Default `CLIENT_REGISTRATION_TTL` matches refresh-token
-  lifetime (7d).** A client that successfully refreshes its
-  access token at least every 7d cycles its session before
-  the `client_id` envelope lapses. Long-idle clients are
+- **Default `CLIENT_REGISTRATION_TTL` matches the default
+  `REFRESH_TOKEN_TTL` (7 days).** It does not follow a raised
+  `REFRESH_TOKEN_TTL`: set it to `0` or at least that value, or DCR
+  sessions end at the registration expiry (startup logs
+  `refresh_token_ttl_exceeds_client_registration_ttl`). A client
+  that successfully refreshes its access token at least once per
+  `REFRESH_TOKEN_TTL` keeps its session until the `client_id`
+  envelope lapses. Long-idle clients are
   the failure mode this runbook catches.
 - **Document re-registration in the MCP client's own UX.**
   Out of scope for the proxy; in scope for the client author

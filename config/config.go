@@ -78,14 +78,22 @@ type Config struct {
 	// when IdPExchangeRatePerSec > 0. env: IDP_EXCHANGE_BURST.
 	IdPExchangeBurst int
 	// ClientRegistrationTTL is the lifetime of a sealed client_id
-	// minted by POST /register. Defaults to 7 days so the envelope
-	// always covers a full refresh-token cycle — a shorter value
-	// would silently kill long-running MCP clients (which treat DCR
-	// as one-shot at startup) the moment their access token first
-	// expired. env: CLIENT_REGISTRATION_TTL (Go duration: 168h, 7d-
-	// equivalent values like 168h0m0s, etc.; "d" suffix not supported
-	// by time.ParseDuration).
+	// minted by POST /register. Defaults to 168h, the default
+	// REFRESH_TOKEN_TTL, so the envelope covers a full refresh-token
+	// cycle — a shorter value would silently kill long-running MCP
+	// clients (which treat DCR as one-shot at startup) the moment
+	// their access token first expired. env: CLIENT_REGISTRATION_TTL
+	// (Go duration: 168h, 168h0m0s, etc.; "d" suffix not supported by
+	// time.ParseDuration).
 	ClientRegistrationTTL time.Duration
+	// RefreshTokenTTL is the sliding refresh-token lifetime: every
+	// rotation re-arms it. Default DefaultRefreshTokenTTL, bounded to
+	// [1h, MaxRefreshTokenTTL]. env: REFRESH_TOKEN_TTL.
+	RefreshTokenTTL time.Duration
+	// refreshTTLExplicit keeps existing configurations silent: the
+	// RefreshTTLWarnings cross-check runs only when the operator set
+	// REFRESH_TOKEN_TTL.
+	refreshTTLExplicit bool
 	// CompatAllowStateless keeps the legacy Cursor/MCP Inspector behavior of
 	// accepting /authorize requests without a client-supplied state. Default
 	// false — strict mode refuses stateless requests so the client cannot
@@ -242,6 +250,19 @@ type Config struct {
 	secretWeakWarning string
 }
 
+// DefaultRefreshTokenTTL is the refresh-token lifetime when
+// REFRESH_TOKEN_TTL is unset.
+const DefaultRefreshTokenTTL = 7 * 24 * time.Hour
+
+// MaxRefreshTokenTTL caps REFRESH_TOKEN_TTL. The refresh-family
+// revocation marker lives this long whatever the configured TTL, so it
+// outlives every token of a lineage even after the TTL is lowered.
+const MaxRefreshTokenTTL = 90 * 24 * time.Hour
+
+// minRefreshTokenTTL is the access-token lifetime: a shorter refresh
+// ends every session at its first renewal.
+const minRefreshTokenTTL = time.Hour
+
 func Load() (*Config, error) {
 	c := &Config{
 		ListenAddr: envOrDefault("LISTEN_ADDR", ":8080"),
@@ -324,8 +345,8 @@ func Load() (*Config, error) {
 	// secret manager. Each entry must be ≥32 bytes, same floor as the
 	// primary. A mid-rotation deploy carries the NEW secret as
 	// TOKEN_SIGNING_SECRET and the OLD one(s) here; after every
-	// cached token expires (1h access / 7d refresh), the operator
-	// redeploys with this var emptied.
+	// cached token expires (1h access / REFRESH_TOKEN_TTL refresh, as
+	// sealed when minted), the operator redeploys with this var emptied.
 	if raw := os.Getenv("TOKEN_SIGNING_SECRETS_PREVIOUS"); raw != "" {
 		for _, s := range strings.Fields(raw) {
 			if len(s) < 32 {
@@ -437,8 +458,9 @@ func Load() (*Config, error) {
 	}
 
 	// CLIENT_REGISTRATION_TTL: how long a sealed client_id stays
-	// openable. Default 7d so a client holding a still-valid
-	// refresh token (refreshTokenTTL = 7d) can always exchange it.
+	// openable. Default 168h so a client holding a still-valid
+	// refresh token under the default REFRESH_TOKEN_TTL can always
+	// exchange it.
 	// Hard cap at 90d — a longer envelope materially extends the
 	// window an exfiltrated client_id (which is unauthenticated
 	// metadata) can be reused.
@@ -462,6 +484,22 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("CLIENT_REGISTRATION_TTL exceeds 90d cap, got %s", d)
 		}
 		c.ClientRegistrationTTL = d
+	}
+
+	c.RefreshTokenTTL = DefaultRefreshTokenTTL
+	if raw := os.Getenv("REFRESH_TOKEN_TTL"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("REFRESH_TOKEN_TTL must be a Go duration (e.g. 168h, 1440h): %w", err)
+		}
+		if d < minRefreshTokenTTL {
+			return nil, fmt.Errorf("REFRESH_TOKEN_TTL must be at least %s (the access-token lifetime), got %s", minRefreshTokenTTL, d)
+		}
+		if d > MaxRefreshTokenTTL {
+			return nil, fmt.Errorf("REFRESH_TOKEN_TTL exceeds %s (90d) cap, got %s", MaxRefreshTokenTTL, d)
+		}
+		c.RefreshTokenTTL = d
+		c.refreshTTLExplicit = true
 	}
 
 	if ag := os.Getenv("ALLOWED_GROUPS"); ag != "" {
@@ -590,6 +628,11 @@ func Load() (*Config, error) {
 	if c.UpstreamForwardIdPToken && c.RedisURL == "" && c.ProdMode {
 		return nil, fmt.Errorf("UPSTREAM_FORWARD_IDP_TOKEN=true requires REDIS_URL under PROD_MODE: forwarding needs a shared replay store for single-use codes and refresh-token reuse detection")
 	}
+	// Claim keys per lineage grow with the TTL; the in-memory store's
+	// entry cap would then fail closed for every client.
+	if c.UpstreamForwardIdPToken && c.RedisURL == "" && c.RefreshTokenTTL > DefaultRefreshTokenTTL {
+		return nil, fmt.Errorf("REFRESH_TOKEN_TTL above %s requires REDIS_URL when UPSTREAM_FORWARD_IDP_TOKEN=true: the in-memory replay store is bounded, got %s", DefaultRefreshTokenTTL, c.RefreshTokenTTL)
+	}
 
 	extraScopes, err := parseExtraScopes(os.Getenv("OIDC_EXTRA_SCOPES"))
 	if err != nil {
@@ -700,6 +743,27 @@ func envOrDefault(key, def string) string {
 // sane. Caller logs it at startup (main.go) so Load() stays logger-free.
 func (c *Config) SecretWeaknessWarning() string {
 	return c.secretWeakWarning
+}
+
+// Warning is a startup warning: main logs Reason under the Event name.
+type Warning struct {
+	Event  string
+	Reason string
+}
+
+// RefreshTTLWarnings returns the refresh-lifetime settings that a
+// non-zero CLIENT_REGISTRATION_TTL undercuts: a DCR session ends at its
+// client's registration expiry. A warning, not an error — CIMD clients
+// have no registration expiry.
+func (c *Config) RefreshTTLWarnings() []Warning {
+	var out []Warning
+	if c.refreshTTLExplicit && c.ClientRegistrationTTL > 0 && c.ClientRegistrationTTL < c.RefreshTokenTTL {
+		out = append(out, Warning{
+			Event:  "refresh_token_ttl_exceeds_client_registration_ttl",
+			Reason: fmt.Sprintf("REFRESH_TOKEN_TTL=%s exceeds CLIENT_REGISTRATION_TTL=%s: DCR sessions end at the client registration expiry; set CLIENT_REGISTRATION_TTL=0 or at least REFRESH_TOKEN_TTL", c.RefreshTokenTTL, c.ClientRegistrationTTL),
+		})
+	}
+	return out
 }
 
 // baseOIDCScopes are always requested from the IdP: the proxy needs an

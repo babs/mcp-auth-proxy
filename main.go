@@ -107,6 +107,7 @@ func main() {
 		// config evidence in the meantime.
 		zap.Bool("tool_metrics_enabled", cfg.ToolMetricsEnabled),
 		zap.Int("tool_metrics_max_cardinality", cfg.ToolMetricsMaxCardinality),
+		zap.String("refresh_token_ttl", cfg.RefreshTokenTTL.String()),
 	)
 
 	// Surface low-entropy secrets as a startup warning so operators notice
@@ -117,6 +118,9 @@ func main() {
 	}
 	if w := cfg.ForwardingScopeWarning(); w != "" {
 		logger.Warn("upstream_forward_idp_token_scopes_missing", zap.String("reason", w))
+	}
+	for _, w := range cfg.RefreshTTLWarnings() {
+		logger.Warn(w.Event, zap.String("reason", w.Reason))
 	}
 
 	// OIDC discovery — works with any compliant IdP (Keycloak, Entra, Auth0, Okta...).
@@ -1103,6 +1107,7 @@ func newTokenConfig(cfg *config.Config, idpRefresher *handlers.IdPRefresher, idp
 		CIMDEnabled:           cimd != nil,
 		CIMDAllowedHosts:      cfg.CIMDAllowedHosts,
 		RefreshRaceGrace:      cfg.RefreshRaceGrace,
+		RefreshTokenTTL:       cfg.RefreshTokenTTL,
 		ForwardIdPToken:       cfg.UpstreamForwardIdPToken,
 		IdPRefresher:          idpRefresher,
 		IdPExchangeLimiter:    idpLimiter,

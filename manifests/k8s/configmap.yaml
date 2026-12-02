@@ -57,6 +57,10 @@ data:
   GROUPS_CLAIM: "groups"
   # ALLOWED_GROUPS: "admin,mcp-users"   # uncomment to restrict access
   # REVOKE_BEFORE: ""                    # RFC3339 bulk-revocation cutoff
+  # Sliding refresh-token lifetime, [1h, 2160h]. Above 168h, set
+  # CLIENT_REGISTRATION_TTL to 0 or at least this value for DCR clients;
+  # see docs/configuration.md for the security and Redis sizing trade-offs.
+  # REFRESH_TOKEN_TTL: "168h"
   COMPAT_ALLOW_STATELESS: "false"
 
   # Consent page on /authorize is ON by default at the code level
