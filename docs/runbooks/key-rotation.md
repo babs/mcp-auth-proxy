@@ -34,9 +34,13 @@ secondary keys accept existing ones for the bleed-in window.
 
 ## Rollout
 
-The proxy's refresh TTL is 7 days; every existing token either expires
-or rotates to the new secret within one refresh window. Plan the full
-rotation as a **two-phase 7–8 day rollout**.
+The refresh-token lifetime is `REFRESH_TOKEN_TTL` (default 7 days),
+sealed into each token when minted; every existing token either expires
+or rotates to the new secret within that window. Plan the full rotation
+as a **two-phase rollout** lasting the longest `REFRESH_TOKEN_TTL` in
+force for tokens still alive, plus 1h (the access-token lifetime): if
+the TTL was lowered recently, tokens minted under the old, longer value
+set the wait.
 
 ### Phase 1 — prepare (day 0)
 
@@ -62,9 +66,9 @@ At this point:
 - **Old tokens** (pre-rotation) still decrypt because `OLD_SECRET` is
   in the `openKeys` try-list.
 
-### Phase 2 — complete (day 7+)
+### Phase 2 — complete (after the longest `REFRESH_TOKEN_TTL` + 1h)
 
-After a full refresh TTL (7 days) every pre-rotation token has either
+After that wait every pre-rotation token has either
 expired or been refreshed (rotated to `NEW_SECRET`). Tail
 `mcp_auth_tokens_issued_total{grant_type="refresh_token"}` to confirm
 rotation activity before the removal step.
@@ -82,7 +86,8 @@ rotation activity before the removal step.
 
 ## Emergency path (secret leaked)
 
-When the old secret is assumed compromised you **cannot** wait 7 days.
+When the old secret is assumed compromised you **cannot** wait a full
+`REFRESH_TOKEN_TTL`.
 The attacker would mint refresh tokens against it during the bleed-in
 window.
 
@@ -93,7 +98,8 @@ window.
 3. Set `REVOKE_BEFORE` to the current RFC3339 timestamp in the same
    deploy for belt-and-braces — in the unlikely event a pod missed the
    hard cutover (e.g. a stuck replica on old config), `REVOKE_BEFORE`
-   rejects any `iat` before now.
+   rejects any access token issued, or refresh lineage started, before
+   now.
 4. Audit the access log for the 24h window before the rotation (sealed
    client_ids / sub / email are the investigation axes).
 

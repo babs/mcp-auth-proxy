@@ -21,10 +21,12 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const (
-	accessTokenTTL  = 1 * time.Hour
-	refreshTokenTTL = 7 * 24 * time.Hour
-)
+const accessTokenTTL = 1 * time.Hour
+
+// refreshFamilyMarkerTTL is fixed at the REFRESH_TOKEN_TTL cap so a
+// family revocation outlives every token of the lineage, including
+// those minted under a longer TTL than the current one.
+const refreshFamilyMarkerTTL = config.MaxRefreshTokenTTL
 
 // Token handles POST /token (authorization_code and refresh_token grants).
 // TokenConfig holds optional dependencies and tunables for the
@@ -73,6 +75,14 @@ type TokenConfig struct {
 	// like the redirect lists: narrowing it ends the sessions of clients
 	// published outside it.
 	CIMDAllowedHosts config.CIMDHostAllowlist
+	// RefreshTokenTTL (REFRESH_TOKEN_TTL) is the sliding refresh-token
+	// lifetime, re-armed at every rotation. ≤ 0 means
+	// config.DefaultRefreshTokenTTL, so a zero TokenConfig never mints
+	// already-expired tokens.
+	RefreshTokenTTL time.Duration
+	// RefreshFamilyMaxAge (REFRESH_FAMILY_MAX_AGE) caps a lineage's age
+	// from FamilyIssuedAt; ≤ 0 disables.
+	RefreshFamilyMaxAge time.Duration
 }
 
 // idpClaimReleaseTimeout bounds the release of a single-use claim after
@@ -93,6 +103,9 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 		// Wiring bug, not a runtime condition: fail at startup instead
 		// of answering every grant with a nil dereference.
 		panic("handlers.Token: ForwardIdPToken requires an IdPRefresher and a VerifyIDToken")
+	}
+	if cfg.RefreshTokenTTL <= 0 {
+		cfg.RefreshTokenTTL = config.DefaultRefreshTokenTTL
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
@@ -304,10 +317,8 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 				// tokens previously issued based on that authorization
 				// code." Revoke the refresh family seeded by this code
 				// so whoever redeemed it first cannot keep rotating.
-				// Family TTL = refresh TTL (the window in which a
-				// legitimate refresh could still be used).
 				familyKey := replay.NamespacedKey("refresh_family_revoked", code.FamilyID)
-				if mErr := replayStore.Mark(r.Context(), familyKey, refreshTokenTTL); mErr != nil {
+				if mErr := replayStore.Mark(r.Context(), familyKey, refreshFamilyMarkerTTL); mErr != nil {
 					// Log and continue — failing the code-replay
 					// rejection is strictly worse than proceeding
 					// without the family revocation.
@@ -380,7 +391,7 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 		// attacker cannot outlive a bulk revocation by pushing
 		// IssuedAt forward on every refresh.
 		FamilyIssuedAt:  now,
-		ExpiresAt:       now.Add(refreshTokenTTL),
+		ExpiresAt:       now.Add(cfg.RefreshTokenTTL),
 		IdPRefreshToken: idpRefreshToken,
 	}
 	refreshToken, err := sealRefreshToken(tm, cfg.ForwardIdPToken, refresh)
@@ -473,6 +484,19 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 		return
 	}
 
+	// Before the claim, so a lineage ended by policy neither burns its
+	// claim nor revokes its family; same stamp as the cutoff above.
+	if cfg.RefreshFamilyMaxAge > 0 && time.Since(cutoffStamp) > cfg.RefreshFamilyMaxAge {
+		logger.Info("refresh_token_family_max_age",
+			zap.String("subject", refresh.Subject),
+			zap.String("family_id", refresh.FamilyID),
+			zap.Time("family_issued_at", cutoffStamp),
+			zap.String("max_age", cfg.RefreshFamilyMaxAge.String()),
+		)
+		writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "refresh token family exceeded its maximum age", codeRefreshFamilyMaxAge)
+		return
+	}
+
 	client := openAndValidateClient(w, r, tm, logger, clientIDStr, audience, cfg)
 	if client == nil {
 		return
@@ -520,7 +544,7 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 		// store; the handler does not need (and must not attempt) a
 		// separate Mark — doing so would reintroduce the fail-open
 		// path a client cancel could cut short.
-		revoked, racing, alreadyClaimed, err := replayStore.ClaimOrCheckFamily(r.Context(), familyKey, claimKey, claimTTL, refreshTokenTTL, cfg.RefreshRaceGrace)
+		revoked, racing, alreadyClaimed, err := replayStore.ClaimOrCheckFamily(r.Context(), familyKey, claimKey, claimTTL, refreshFamilyMarkerTTL, cfg.RefreshRaceGrace)
 		if err != nil {
 			logger.Error("replay_store_error", zap.String("op", "claim_refresh_family"), zap.Error(err))
 			metrics.AccessDenied.WithLabelValues("replay_store_unavailable").Inc()
@@ -630,7 +654,7 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 		RedirectURI:      refresh.RedirectURI,
 		IssuedAt:         now,
 		FamilyIssuedAt:   familyIssuedAt,
-		ExpiresAt:        now.Add(refreshTokenTTL),
+		ExpiresAt:        now.Add(cfg.RefreshTokenTTL),
 		IdPRefreshToken:  idpRefreshToken,
 	}
 	newRefreshToken, err := sealRefreshToken(tm, cfg.ForwardIdPToken, newRefresh)

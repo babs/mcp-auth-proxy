@@ -33,6 +33,8 @@ func TestForwardingWiring(t *testing.T) {
 		GroupsClaim:             "groups",
 		AllowedGroups:           []string{"staff"},
 		RefreshRaceGrace:        2 * time.Second,
+		RefreshTokenTTL:         1440 * time.Hour,
+		RefreshFamilyMaxAge:     2160 * time.Hour,
 		OIDCExtraScopes:         []string{"api://upstream/access"},
 		UpstreamForwardIdPToken: true,
 	}
@@ -80,7 +82,8 @@ func TestForwardingWiring(t *testing.T) {
 		t.Error("token config does not carry the verifier it was given")
 	}
 	if !tc.ForwardIdPToken || tc.IdPRefresher != refresher || tc.IdPExchangeLimiter != limiter ||
-		tc.GroupsClaim != "groups" || !slices.Equal(tc.AllowedGroups, cfg.AllowedGroups) || tc.RefreshRaceGrace != cfg.RefreshRaceGrace {
+		tc.GroupsClaim != "groups" || !slices.Equal(tc.AllowedGroups, cfg.AllowedGroups) || tc.RefreshRaceGrace != cfg.RefreshRaceGrace ||
+		tc.RefreshTokenTTL != cfg.RefreshTokenTTL || tc.RefreshFamilyMaxAge != cfg.RefreshFamilyMaxAge { // RTL-004-AC7
 		t.Errorf("token config = %+v", tc)
 	}
 	cc := newCallbackConfig(cfg, store, limiter)

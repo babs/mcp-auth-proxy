@@ -40,6 +40,12 @@ table](../../specs.md#oauth2-error-handling).)
   falling back to the administrator.
 - User report: "MCP server stopped working after a few days of
   uptime, restart fixes it."
+- A refresh refused with `error_code=refresh_family_max_age` (log
+  `refresh_token_family_max_age`) is not this runbook, even when the
+  client is also expired: `/token` checks the lineage's age before the
+  `client_id`, so past both `REFRESH_FAMILY_MAX_AGE` and the
+  registration expiry the refusal is `refresh_family_max_age`, not
+  `client_registration_expired`.
 
 > **Log volume:** the `access_denied_*` WARN lines are volume-bounded
 > by the default per-IP rate limiting plus zap's production sampling.
@@ -57,8 +63,9 @@ that timestamp, every endpoint that re-validates the
 rejects with `invalid_client: client registration expired`.
 
 The lifetime is the `CLIENT_REGISTRATION_TTL` env var, default
-**7 days** (matches `refreshTokenTTL` so a client holding a
-still-valid refresh can always exchange it). Cap is 90 days.
+**7 days** (matches the default `REFRESH_TOKEN_TTL` so a client
+holding a still-valid refresh can always exchange it; with a longer
+`REFRESH_TOKEN_TTL`, raise this to at least that value or `0`). Cap is 90 days.
 Setting it to **`0`** disables expiry entirely (never expires).
 
 ## Known client-side root cause
@@ -90,10 +97,10 @@ suggests they should:
 1. **Verify `CLIENT_REGISTRATION_TTL` is what you think.**
    `kubectl exec ... -- env | grep CLIENT_REGISTRATION_TTL`.
 2. **Check `REVOKE_BEFORE`.** `REVOKE_BEFORE` rejects access
-   tokens whose `iat` predates the cutoff, but does NOT shorten
-   `client_id` lifetime. If both fire on the same flow, the
-   user sees `invalid_client` (client_id check runs first); the
-   actual cause may be the token cutoff. Logs disambiguate.
+   tokens by `iat` and refresh lineages by their first issuance,
+   but does NOT shorten `client_id` lifetime. On `/token` the
+   cutoff runs before the `client_id` check, so when both apply
+   the refusal is `refresh_revoked_iat_cutoff`. Logs disambiguate.
 3. **Lengthen the TTL** for long-running deployments by setting
    `CLIENT_REGISTRATION_TTL=720h` (30d) or up to the 90d cap.
 4. **Disable expiry** with `CLIENT_REGISTRATION_TTL=0` when the
@@ -148,10 +155,14 @@ no matter what the env var says now. Plan accordingly:
 
 ## Prevention
 
-- **Default `CLIENT_REGISTRATION_TTL` matches refresh-token
-  lifetime (7d).** A client that successfully refreshes its
-  access token at least every 7d cycles its session before
-  the `client_id` envelope lapses. Long-idle clients are
+- **Default `CLIENT_REGISTRATION_TTL` matches the default
+  `REFRESH_TOKEN_TTL` (7 days).** It does not follow a raised
+  `REFRESH_TOKEN_TTL`: set it to `0` or at least that value, or DCR
+  sessions end at the registration expiry (startup logs
+  `refresh_token_ttl_exceeds_client_registration_ttl`). A client
+  that successfully refreshes its access token at least once per
+  `REFRESH_TOKEN_TTL` keeps its session until the `client_id`
+  envelope lapses. Long-idle clients are
   the failure mode this runbook catches.
 - **Document re-registration in the MCP client's own UX.**
   Out of scope for the proxy; in scope for the client author

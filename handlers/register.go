@@ -17,8 +17,9 @@ import (
 
 const (
 	// DefaultClientTTL is the default lifetime of a sealed
-	// client_id. Set to match refreshTokenTTL so a client holding
-	// a still-valid refresh token can always exchange it: a shorter
+	// client_id. Set to match the default REFRESH_TOKEN_TTL so a
+	// client holding a still-valid refresh token can always exchange
+	// it under that default: a shorter
 	// clientTTL would silently kill long-running MCP clients
 	// (which treat DCR as one-shot at startup) the moment their
 	// access token first expired and they tried to rotate. The
@@ -64,9 +65,9 @@ type registerResponse struct {
 // RegisterConfig holds the /register settings.
 type RegisterConfig struct {
 	// ClientTTL is the sealed client_id's lifetime; pass
-	// DefaultClientTTL to keep the standard 7-day envelope (aligns with
-	// refreshTokenTTL so a client holding a still-valid refresh can
-	// always exchange it). 0 = never expires.
+	// DefaultClientTTL to keep the standard 168h envelope (aligns with
+	// the default REFRESH_TOKEN_TTL so a client holding a still-valid
+	// refresh can always exchange it). 0 = never expires.
 	ClientTTL time.Duration
 	// RedirectURIsExtra admits operator-listed custom-scheme redirect
 	// URIs (REDIRECT_URIS_EXTRA).

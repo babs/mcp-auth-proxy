@@ -222,7 +222,7 @@ alone remain replayable within their TTL.
 | Authorize session | IdP `state` parameter | 10min |
 | Authorization code | `code` parameter | 60s |
 | Access token | Opaque bearer | 1h (at most 1h with `UPSTREAM_FORWARD_IDP_TOKEN=true`: `min(1h, IdP expiry − 60 s)`) |
-| Refresh token | Opaque bearer | 7d |
+| Refresh token | Opaque bearer | `REFRESH_TOKEN_TTL` (default 7d, max 90d), sliding: each rotation re-arms it; optional lineage cap `REFRESH_FAMILY_MAX_AGE` |
 
 Every payload verifies its audience on open. Two deployments that
 accidentally share a `TOKEN_SIGNING_SECRET` but differ on

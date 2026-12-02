@@ -122,6 +122,7 @@ const (
 	codeCodeReplay           = "code_replay"
 	codeRefreshConcurrent    = "refresh_concurrent_submit"
 	codeRefreshFamilyRevoked = "refresh_family_revoked"
+	codeRefreshFamilyMaxAge  = "refresh_family_max_age"
 	codeRefreshRevokedCutoff = "refresh_revoked_iat_cutoff"
 	codeRefreshReuse         = "refresh_reuse_detected"
 	codeTokenIssueFailed     = "token_issue_failed"
@@ -285,8 +286,9 @@ type sealedConsent struct {
 }
 
 // sealedRefresh is the encrypted payload inside a refresh token.
-// IssuedAt enables REVOKE_BEFORE bulk revocation; without it, a compromised
-// refresh token would survive a cutoff and silently mint fresh access tokens.
+// FamilyIssuedAt (IssuedAt on legacy tokens) drives REVOKE_BEFORE and
+// REFRESH_FAMILY_MAX_AGE; without it, a compromised refresh token would
+// survive a cutoff and silently mint fresh access tokens.
 //
 // TokenID is unique per refresh; FamilyID is constant across rotations
 // (minted at the initial authorization_code grant, inherited by every

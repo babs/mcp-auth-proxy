@@ -209,9 +209,10 @@ func truncateGroups(groups []string, logger *zap.Logger, subject string, maxByte
 //  2. Rotation prepared: primary=B, secondaries=[A]. Tokens minted
 //     going forward are sealed with B; tokens minted before the
 //     rotation still decrypt because A remains in the try list.
-//  3. Bleed-in wait: at least one access-token TTL + one refresh-
-//     token TTL pass (1h + 7d ≈ 7d) so every in-flight A-sealed
-//     token either expires or rotates to a B-sealed one.
+//  3. Bleed-in wait: at least one access-token TTL + the longest
+//     REFRESH_TOKEN_TTL any live refresh was minted under (default
+//     168h) pass, so every in-flight A-sealed token either expires or
+//     rotates to a B-sealed one.
 //  4. Rotation complete: primary=B, secondaries=[]. A is safe to
 //     destroy.
 //

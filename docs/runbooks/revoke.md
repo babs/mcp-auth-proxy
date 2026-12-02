@@ -1,9 +1,10 @@
 # Runbook — bulk token revocation via `REVOKE_BEFORE`
 
-`REVOKE_BEFORE` is the proxy's emergency stop. Any access token or
-refresh token with `iat <` the configured cutoff is rejected. Because
-every sealed refresh carries its own `iat`, even a leaked refresh
-cannot mint new access tokens past the cutoff.
+`REVOKE_BEFORE` is the proxy's emergency stop. Any token issued before
+the configured cutoff is rejected: access tokens by `iat`, refresh
+tokens by their family's first issuance (`FamilyIssuedAt`, else `iat`).
+The family stamp is inherited across rotations, so even a leaked
+refresh cannot be rotated past the cutoff to mint new access tokens.
 
 ## When
 
