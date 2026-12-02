@@ -278,7 +278,9 @@ ordering) live in [`specs.md`](./specs.md).
   Every request carries a `request_id` (in the log AND the
   `X-Request-Id` response header — inbound is stripped). Authenticated
   requests carry `sub` and `email`; requests with a `User-Agent` carry
-  `user_agent` (printable ASCII only, capped at 256 bytes).
+  `user_agent` (printable ASCII only, capped at 256 bytes). A response
+  the proxy rewrote (an upstream 5xx on `server/discover`, answered
+  `400`) carries the upstream's original status in `upstream_status`.
 - **Metrics** — Prometheus on a dedicated port (`:9090`, loopback-only
   by default). Series families:
   - `mcp_auth_tokens_issued_total{grant_type}`

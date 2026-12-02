@@ -974,6 +974,9 @@ func zapMiddleware(logger *zap.Logger, skipRE *regexp.Regexp, rpcObs *rpcMetrics
 			if ua := sanitizeUserAgent(r.UserAgent()); ua != "" {
 				fields = append(fields, zap.String("user_agent", ua))
 			}
+			if rec.UpstreamStatus != 0 {
+				fields = append(fields, zap.Int("upstream_status", rec.UpstreamStatus))
+			}
 			logger.Info("request", fields...)
 
 			// RPC metrics observed AFTER the log line so a panic in the

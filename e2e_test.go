@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -15,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,9 +27,11 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/babs/mcp-auth-proxy/config"
 	"github.com/babs/mcp-auth-proxy/handlers"
+	"github.com/babs/mcp-auth-proxy/middleware"
 	"github.com/babs/mcp-auth-proxy/proxy"
 	"github.com/babs/mcp-auth-proxy/replay"
 	"github.com/babs/mcp-auth-proxy/token"
@@ -210,7 +214,12 @@ type testProxyOptions struct {
 	// by accessLogSkipRE (ACCESS_LOG_SKIP_RE).
 	accessLog       *zap.Logger
 	accessLogSkipRE *regexp.Regexp
+	// mcpLogBodyMax wires MCP_LOG_BODY_MAX into RPCPeek (0 = peek off).
+	mcpLogBodyMax int64
 }
+
+// e2eSigningSecret is buildTestProxy's TOKEN_SIGNING_SECRET.
+const e2eSigningSecret = "e2e-test-secret-that-is-at-least-32-bytes!!"
 
 func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *mockMCPServer, proxyBaseURL string, renderConsent bool, opts ...testProxyOptions) http.Handler {
 	t.Helper()
@@ -249,7 +258,7 @@ func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *moc
 
 	verifier := provider.Verifier(&oidc.Config{ClientID: oidcProvider.ClientID})
 
-	tm, err := token.NewManager([]byte("e2e-test-secret-that-is-at-least-32-bytes!!"))
+	tm, err := token.NewManager([]byte(e2eSigningSecret))
 	if err != nil {
 		t.Fatalf("token.NewManager: %v", err)
 	}
@@ -294,6 +303,7 @@ func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *moc
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Group(func(r chi.Router) {
 		r.Use(authMW.Validate)
+		r.Use(middleware.RPCPeek(middleware.RPCPeekConfig{MaxBodyBytes: opt.mcpLogBodyMax, Logger: zap.NewNop()}))
 		r.Handle("/mcp", proxyHandler)
 		r.Handle("/mcp/*", proxyHandler)
 	})
@@ -1275,5 +1285,165 @@ func TestE2E_CIMDClient(t *testing.T) {
 	}
 	if n := hits.Load(); n != 1 {
 		t.Errorf("document server hits = %d over the whole flow, want exactly 1 (at /authorize)", n)
+	}
+}
+
+// TestE2E_DiscoverFallback drives the server/discover 5xx rewrite through
+// the production router on the wire. The explicit Accept-Encoding keeps
+// Content-Encoding: without it, Go's transport asks for gzip itself and
+// decompresses before ModifyResponse, so the header checks would pass
+// without the rewrite.
+func TestE2E_DiscoverFallback(t *testing.T) {
+	oidcMock := newMockOIDCProvider(t)
+	defer oidcMock.Close()
+	// ?status= sets the answer, gzip-encoded with an ETag and a trailer;
+	// /mcp/loop redirects to itself until the proxy gives up with a 502.
+	live := &mockMCPServer{Server: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/loop" {
+			http.Redirect(w, r, "/mcp/loop", http.StatusTemporaryRedirect)
+			return
+		}
+		status, _ := strconv.Atoi(r.URL.Query().Get("status"))
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Etag", `"v1"`)
+		w.Header().Set("Trailer", "X-Upstream-Trailer")
+		w.WriteHeader(status)
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write([]byte("upstream failure"))
+		_ = gz.Close()
+		w.Header().Set("X-Upstream-Trailer", "t")
+	}))}
+	defer live.Close()
+	dead := &mockMCPServer{Server: httptest.NewServer(http.NotFoundHandler())}
+	dead.Close()
+
+	const base = "http://proxy.test"
+	tm, err := token.NewManager([]byte(e2eSigningSecret))
+	if err != nil {
+		t.Fatalf("token.NewManager: %v", err)
+	}
+	bearer, _, err := tm.Issue(base, "sub-1", "u@example.com", "cid", nil, time.Hour, base+"/mcp")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	const fallback = `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: upstream does not support server/discover"}}`
+
+	cases := []struct {
+		name         string
+		upstream     *mockMCPServer
+		bodyMax      int64
+		skipRE       *regexp.Regexp
+		path         string
+		bodyMethod   string
+		headerMethod string
+		wantStatus   int
+		wantRewrite  bool
+		wantUpstream int64 // 0 = no upstream_status field
+	}{
+		// UAD-003-AC9: baseline, a non-rewritten 500 keeps Content-Encoding,
+		// so the AC6 absence checks below are not vacuous.
+		{name: "ac9_tools_call_passthrough", upstream: live, bodyMax: 65536, path: "/mcp?status=500", bodyMethod: "tools/call", wantStatus: 500},
+		// UAD-003-AC6, UAD-003-AC12
+		{name: "ac6_discover_500", upstream: live, bodyMax: 65536, path: "/mcp?status=500", bodyMethod: "server/discover", wantStatus: 400, wantRewrite: true, wantUpstream: 500},
+		// UAD-003-AC7: the proxy's own synthesised 502 on a redirect loop.
+		{name: "ac7_redirect_loop", upstream: live, bodyMax: 65536, path: "/mcp/loop", bodyMethod: "server/discover", wantStatus: 400, wantRewrite: true, wantUpstream: 502},
+		// UAD-003-AC10
+		{name: "ac10_header_peek_off", upstream: live, path: "/mcp?status=503", bodyMethod: "server/discover", headerMethod: "server/discover", wantStatus: 400, wantRewrite: true, wantUpstream: 503},
+		// UAD-003-AC11
+		{name: "ac11_body_wins", upstream: live, bodyMax: 65536, path: "/mcp?status=500", bodyMethod: "tools/call", headerMethod: "server/discover", wantStatus: 500},
+		// UAD-003-AC13
+		{name: "ac13_unreachable", upstream: dead, bodyMax: 65536, path: "/mcp", bodyMethod: "server/discover", wantStatus: 502},
+		// UAD-003-AC17
+		{name: "ac17_skip_re", upstream: live, bodyMax: 65536, skipRE: regexp.MustCompile(`^/mcp`), path: "/mcp?status=500", bodyMethod: "server/discover", wantStatus: 400, wantRewrite: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			h := buildTestProxy(t, oidcMock, tc.upstream, base, false, testProxyOptions{
+				accessLog: zap.New(core), accessLogSkipRE: tc.skipRE, mcpLogBodyMax: tc.bodyMax,
+			})
+			// The access log is written after the response bytes leave.
+			served := make(chan struct{}, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				h.ServeHTTP(w, r)
+				served <- struct{}{}
+			}))
+			defer srv.Close()
+
+			body := `{"jsonrpc":"2.0","id":1,"method":"` + tc.bodyMethod + `"}`
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+tc.path, strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Encoding", "gzip")
+			if tc.headerMethod != "" {
+				req.Header.Set("Mcp-Method", tc.headerMethod)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("POST: %v", err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			select {
+			case <-served:
+			case <-time.After(5 * time.Second):
+				t.Fatal("handler did not return")
+			}
+
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, tc.wantStatus, got)
+			}
+			if resp.Header.Get("Strict-Transport-Security") == "" || resp.Header.Get("Content-Security-Policy") == "" {
+				t.Errorf("security headers missing: %v", resp.Header)
+			}
+			switch {
+			case tc.wantRewrite:
+				if string(got) != fallback {
+					t.Errorf("body = %q, want %q", got, fallback)
+				}
+				if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+					t.Errorf("Content-Type = %q, want application/json", ct)
+				}
+				if cl := resp.Header.Get("Content-Length"); cl != strconv.Itoa(len(fallback)) {
+					t.Errorf("Content-Length = %q, want %d", cl, len(fallback))
+				}
+				if resp.Header.Get("Content-Encoding") != "" || resp.Header.Get("Etag") != "" || len(resp.Trailer) != 0 {
+					t.Errorf("upstream headers leaked: header=%v trailer=%v", resp.Header, resp.Trailer)
+				}
+			case tc.upstream == live:
+				if resp.Header.Get("Content-Encoding") != "gzip" || resp.Header.Get("Etag") == "" || resp.Trailer.Get("X-Upstream-Trailer") != "t" {
+					t.Errorf("passthrough altered: header=%v trailer=%v", resp.Header, resp.Trailer)
+				}
+			}
+
+			lines := logs.FilterMessage("request").All()
+			if tc.skipRE != nil {
+				if len(lines) != 0 {
+					t.Errorf("access-log count = %d, want 0", len(lines))
+				}
+				return
+			}
+			if len(lines) != 1 {
+				t.Fatalf("access-log count = %d, want 1", len(lines))
+			}
+			fields := lines[0].ContextMap()
+			if fields["status"] != int64(tc.wantStatus) {
+				t.Errorf("status field = %v, want %d", fields["status"], tc.wantStatus)
+			}
+			us, ok := fields["upstream_status"]
+			if tc.wantUpstream == 0 && ok {
+				t.Errorf("upstream_status = %v, want no field", us)
+			}
+			if tc.wantUpstream != 0 && us != tc.wantUpstream {
+				t.Errorf("upstream_status = %v, want %d", us, tc.wantUpstream)
+			}
+		})
 	}
 }
