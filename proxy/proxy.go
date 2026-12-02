@@ -268,6 +268,43 @@ func (t *redirectFollowingTransport) RoundTrip(req *http.Request) (*http.Respons
 	return nil, fmt.Errorf("proxy: too many redirects (max %d)", maxRedirects)
 }
 
+// discoverFallbackBody is the legacy-style JSON-RPC error a dual-era
+// client reads as "fall back to initialize".
+const discoverFallbackBody = `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: upstream does not support server/discover"}}`
+
+// rewriteDiscoverFailure turns an upstream 5xx on a POST server/discover
+// into a 400: the spec defines the legacy fallback on a 4xx only, and
+// spec-strict clients treat a 5xx probe answer as a hard failure.
+func rewriteDiscoverFailure(resp *http.Response) {
+	req := resp.Request
+	if req.Method != http.MethodPost || resp.StatusCode < 500 || resp.StatusCode > 599 {
+		return
+	}
+	method, _ := req.Context().Value(middleware.ContextRPCMethod).(string)
+	if method == "" {
+		method = req.Header.Get("Mcp-Method")
+	}
+	if method != "server/discover" {
+		return
+	}
+	// Nil when ACCESS_LOG_SKIP_RE matched.
+	if rec := middleware.LogRecordFromContext(req.Context()); rec != nil {
+		rec.UpstreamStatus = resp.StatusCode
+	}
+	// Closed, not drained: a slow-dripping body would hang the request.
+	_ = resp.Body.Close()
+	resp.Header = http.Header{
+		"Content-Type":   {"application/json"},
+		"Content-Length": {strconv.Itoa(len(discoverFallbackBody))},
+	}
+	resp.Trailer = nil
+	resp.TransferEncoding = nil
+	resp.ContentLength = int64(len(discoverFallbackBody))
+	resp.StatusCode = http.StatusBadRequest
+	resp.Status = "400 Bad Request"
+	resp.Body = io.NopCloser(strings.NewReader(discoverFallbackBody))
+}
+
 // Config holds optional settings for the reverse-proxy Handler.
 type Config struct {
 	// UpstreamAuthorization, when non-empty, is set verbatim as the
@@ -359,6 +396,12 @@ func Handler(upstreamURL string, logger *zap.Logger, cfg Config) (http.Handler, 
 		// Python backends redirect /mcp → /mcp/ with 307; follow it server-side
 		Transport:     &redirectFollowingTransport{base: baseTransport, upstreamAuthorization: cfg.UpstreamAuthorization, forwardIdPToken: cfg.ForwardIdPToken},
 		FlushInterval: -1, // Immediate flush for SSE/streaming
+		// Never returns an error: that would route to ErrorHandler and
+		// turn the answer into a 502.
+		ModifyResponse: func(resp *http.Response) error {
+			rewriteDiscoverFailure(resp)
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			logger.Error("proxy_error", zap.Error(err))
 			http.Error(w, "Bad Gateway", http.StatusBadGateway)

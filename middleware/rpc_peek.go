@@ -45,6 +45,9 @@ type RequestLogRecord struct {
 	// the comma-joined methods for log convenience; RPCBatch is the
 	// structured form for metrics fan-out.
 	RPCBatch []RPCCall
+	// UpstreamStatus is the upstream's status when the proxy rewrote the
+	// response, zero otherwise.
+	UpstreamStatus int
 }
 
 const contextLogRecord contextKey = "log_record"

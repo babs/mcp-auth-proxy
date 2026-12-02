@@ -219,6 +219,100 @@ func TestZapMiddleware_SkipRE(t *testing.T) {
 	}
 }
 
+func TestZapMiddleware_UserAgent(t *testing.T) {
+	long := strings.Repeat("0123456789", 30)
+	cases := []struct {
+		name   string
+		header []string // nil = no User-Agent header
+		want   string   // "" = no user_agent field
+	}{
+		// UAD-003-AC1
+		{"claude_code", []string{"claude-code/2.1.333"}, "claude-code/2.1.333"},
+		// UAD-003-AC2
+		{"absent", nil, ""},
+		{"empty", []string{""}, ""},
+		{"empty_after_filter", []string{"\xe2\x80\xae\xe9\xff"}, ""},
+		// UAD-003-AC3
+		{"capped_at_256", []string{long}, long[:256]},
+		{"cap_counts_kept_bytes", []string{"\xe9\xe9" + long}, long[:256]},
+		// UAD-003-AC4
+		{"browser_intact", []string{"Mozilla/5.0 (X11; Linux x86_64)"}, "Mozilla/5.0 (X11; Linux x86_64)"},
+		{"bidi_and_latin1_dropped", []string{"Mozilla/5.0 \xe2\x80\xaeevil\xe9 (X11)"}, "Mozilla/5.0 evil (X11)"},
+		{"tab_dropped", []string{"a\tb"}, "ab"},
+		{"ctl_and_del_dropped", []string{"a\x7fb\x1fc\x1bd\x00e"}, "abcde"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			h := zapMiddleware(zap.New(core), nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			req.Header.Del("User-Agent")
+			if tc.header != nil {
+				req.Header["User-Agent"] = tc.header
+			}
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			lines := logs.FilterMessage("request").All()
+			if len(lines) != 1 {
+				t.Fatalf("access-log count = %d, want 1", len(lines))
+			}
+			got, ok := lines[0].ContextMap()["user_agent"]
+			if tc.want == "" {
+				if ok {
+					t.Errorf("user_agent = %q, want no field", got)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Errorf("user_agent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// UAD-003-AC5: user_agent on every route of the production router, and
+// no line at all for a path matched by ACCESS_LOG_SKIP_RE.
+func TestAccessLog_UserAgentOnProductionRoutes(t *testing.T) {
+	oidcMock := newMockOIDCProvider(t)
+	defer oidcMock.Close()
+	mcpMock := newMockMCPServer(t)
+	defer mcpMock.Close()
+	core, logs := observer.New(zap.InfoLevel)
+	h := buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false, testProxyOptions{
+		accessLog:       zap.New(core),
+		accessLogSkipRE: regexp.MustCompile(`^/healthz$`),
+	})
+
+	const ua = "claude-code/2.1.333"
+	cases := []struct {
+		method, path string
+		wantLogs     int
+	}{
+		{http.MethodPost, "/token", 1},
+		{http.MethodPost, "/register", 1},
+		{http.MethodGet, "/.well-known/oauth-authorization-server", 1},
+		{http.MethodGet, "/.well-known/oauth-protected-resource/mcp", 1},
+		{http.MethodPost, "/mcp", 1},
+		{http.MethodGet, "/healthz", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			logs.TakeAll()
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("User-Agent", ua)
+			h.ServeHTTP(httptest.NewRecorder(), req)
+			lines := logs.FilterMessage("request").All()
+			if len(lines) != tc.wantLogs {
+				t.Fatalf("access-log count = %d, want %d", len(lines), tc.wantLogs)
+			}
+			for _, l := range lines {
+				if got := l.ContextMap()["user_agent"]; got != ua {
+					t.Errorf("user_agent = %v, want %q", got, ua)
+				}
+			}
+		})
+	}
+}
+
 // TestZapMiddleware_RPCMetrics_GateAndFanOut pins both axes of the
 // rpc-metrics observer:
 //

@@ -897,6 +897,22 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// maxUserAgentBytes caps a hostile header.
+const maxUserAgentBytes = 256
+
+// sanitizeUserAgent keeps printable ASCII only: bytes >= 0x80 would let
+// BiDi/homograph tricks into the log.
+func sanitizeUserAgent(ua string) string {
+	var b strings.Builder
+	b.Grow(min(len(ua), maxUserAgentBytes))
+	for i := 0; i < len(ua) && b.Len() < maxUserAgentBytes; i++ {
+		if c := ua[i]; c >= 0x20 && c <= 0x7e {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func zapMiddleware(logger *zap.Logger, skipRE *regexp.Regexp, rpcObs *rpcMetrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -954,6 +970,12 @@ func zapMiddleware(logger *zap.Logger, skipRE *regexp.Regexp, rpcObs *rpcMetrics
 			}
 			if rec.RPCID != "" {
 				fields = append(fields, zap.String("rpc_id", rec.RPCID))
+			}
+			if ua := sanitizeUserAgent(r.UserAgent()); ua != "" {
+				fields = append(fields, zap.String("user_agent", ua))
+			}
+			if rec.UpstreamStatus != 0 {
+				fields = append(fields, zap.Int("upstream_status", rec.UpstreamStatus))
 			}
 			logger.Info("request", fields...)
 

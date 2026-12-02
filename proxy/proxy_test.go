@@ -862,7 +862,8 @@ func TestProxy_UpstreamHeaderTimeout_FailsFast(t *testing.T) {
 
 // TestProxy_ForwardsUpstreamErrorStatus pins the proxy's pass-through
 // contract for upstream-emitted error responses. A clean upstream 5xx
-// (or 4xx) MUST reach the client unchanged — only transport-level
+// (or 4xx) MUST reach the client unchanged (POST server/discover aside,
+// see TestRewriteDiscoverFailure) — only transport-level
 // failures should be rewritten to 502 by the ErrorHandler. Without
 // this regression guard, a future change to the error handler could
 // silently squash genuine upstream signals.
@@ -904,5 +905,138 @@ func TestProxy_ForwardsUpstreamErrorStatus(t *testing.T) {
 				t.Errorf("body = %q, want %q (upstream body must pass through verbatim)", got, tc.body)
 			}
 		})
+	}
+}
+
+// spyBody records whether the rewrite read or closed the upstream body.
+type spyBody struct{ reads, closes int }
+
+func (s *spyBody) Read([]byte) (int, error) { s.reads++; return 0, io.EOF }
+func (s *spyBody) Close() error             { s.closes++; return nil }
+
+func TestRewriteDiscoverFailure(t *testing.T) {
+	cases := []struct {
+		name       string
+		httpMethod string
+		bodyMethod string // ContextRPCMethod, "" = peek off
+		hdrMethod  string // Mcp-Method header
+		status     int
+		rewrite    bool
+	}{
+		// UAD-003-AC6, UAD-003-AC7
+		{"500", http.MethodPost, "server/discover", "", 500, true},
+		{"502", http.MethodPost, "server/discover", "", 502, true},
+		{"503", http.MethodPost, "server/discover", "", 503, true},
+		{"599", http.MethodPost, "server/discover", "", 599, true},
+		{"499", http.MethodPost, "server/discover", "", 499, false},
+		{"600", http.MethodPost, "server/discover", "", 600, false},
+		// UAD-003-AC8
+		{"200", http.MethodPost, "server/discover", "", 200, false},
+		{"400", http.MethodPost, "server/discover", "", 400, false},
+		{"404", http.MethodPost, "server/discover", "", 404, false},
+		// UAD-003-AC9
+		{"initialize", http.MethodPost, "initialize", "", 500, false},
+		{"tools/call", http.MethodPost, "tools/call", "", 500, false},
+		{"tools/list", http.MethodPost, "tools/list", "", 500, false},
+		{"batch", http.MethodPost, "server/discover,initialize", "", 500, false},
+		{"prefix", http.MethodPost, "server/discover/x", "", 500, false},
+		// UAD-003-AC10
+		{"header_only", http.MethodPost, "", "server/discover", 500, true},
+		{"header_other", http.MethodPost, "", "tools/call", 500, false},
+		// UAD-003-AC11
+		{"body_wins_no_rewrite", http.MethodPost, "tools/call", "server/discover", 500, false},
+		{"body_wins_rewrite", http.MethodPost, "server/discover", "tools/call", 500, true},
+		// UAD-003-AC16
+		{"get", http.MethodGet, "", "server/discover", 500, false},
+		{"head", http.MethodHead, "", "server/discover", 500, false},
+		{"delete", http.MethodDelete, "", "server/discover", 500, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, rec := middleware.InjectLogRecord(context.Background())
+			if tc.bodyMethod != "" {
+				ctx = context.WithValue(ctx, middleware.ContextRPCMethod, tc.bodyMethod)
+			}
+			req, err := http.NewRequestWithContext(ctx, tc.httpMethod, "https://backend.example.com/mcp", nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			if tc.hdrMethod != "" {
+				req.Header.Set("Mcp-Method", tc.hdrMethod)
+			}
+			const upstreamBody = "upstream stack trace"
+			resp := &http.Response{
+				StatusCode: tc.status,
+				Status:     fmt.Sprintf("%d upstream", tc.status),
+				Header: http.Header{
+					"Content-Type":     {"text/html"},
+					"Content-Encoding": {"gzip"},
+					"Etag":             {`"abc"`},
+				},
+				Trailer:          http.Header{"X-Trailer": {"v"}},
+				TransferEncoding: []string{"chunked"},
+				ContentLength:    -1,
+				Body:             io.NopCloser(strings.NewReader(upstreamBody)),
+				Request:          req,
+			}
+
+			rewriteDiscoverFailure(resp)
+
+			if !tc.rewrite {
+				if resp.StatusCode != tc.status || resp.Header.Get("Content-Encoding") != "gzip" || resp.Header.Get("Etag") == "" || resp.Trailer == nil {
+					t.Errorf("response changed: status=%d header=%v trailer=%v", resp.StatusCode, resp.Header, resp.Trailer)
+				}
+				if b, _ := io.ReadAll(resp.Body); string(b) != upstreamBody {
+					t.Errorf("body = %q, want upstream body", b)
+				}
+				if rec.UpstreamStatus != 0 {
+					t.Errorf("UpstreamStatus = %d, want 0", rec.UpstreamStatus)
+				}
+				return
+			}
+			if resp.StatusCode != http.StatusBadRequest || resp.Status != "400 Bad Request" {
+				t.Errorf("status = %d %q, want 400", resp.StatusCode, resp.Status)
+			}
+			wantHdr := http.Header{
+				"Content-Type":   {"application/json"},
+				"Content-Length": {fmt.Sprint(len(discoverFallbackBody))},
+			}
+			if fmt.Sprint(resp.Header) != fmt.Sprint(wantHdr) {
+				t.Errorf("header = %v, want %v", resp.Header, wantHdr)
+			}
+			if resp.Trailer != nil || resp.TransferEncoding != nil {
+				t.Errorf("trailer=%v transfer-encoding=%v, want nil", resp.Trailer, resp.TransferEncoding)
+			}
+			const want = `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: upstream does not support server/discover"}}`
+			if resp.ContentLength != int64(len(want)) {
+				t.Errorf("ContentLength = %d, want %d", resp.ContentLength, len(want))
+			}
+			if b, _ := io.ReadAll(resp.Body); string(b) != want {
+				t.Errorf("body = %q, want %q", b, want)
+			}
+			if rec.UpstreamStatus != tc.status {
+				t.Errorf("UpstreamStatus = %d, want %d", rec.UpstreamStatus, tc.status)
+			}
+		})
+	}
+}
+
+// UAD-003-AC14: the upstream body is closed, never read.
+func TestRewriteDiscoverFailure_ClosesWithoutReading(t *testing.T) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Mcp-Method", "server/discover")
+	spy := &spyBody{}
+	resp := &http.Response{StatusCode: 500, Header: http.Header{}, Body: spy, Request: req}
+
+	rewriteDiscoverFailure(resp)
+
+	if spy.closes != 1 || spy.reads != 0 {
+		t.Errorf("closes=%d reads=%d, want 1 and 0", spy.closes, spy.reads)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", resp.StatusCode)
 	}
 }
