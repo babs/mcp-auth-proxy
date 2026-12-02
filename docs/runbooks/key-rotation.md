@@ -98,7 +98,8 @@ window.
 3. Set `REVOKE_BEFORE` to the current RFC3339 timestamp in the same
    deploy for belt-and-braces — in the unlikely event a pod missed the
    hard cutover (e.g. a stuck replica on old config), `REVOKE_BEFORE`
-   rejects any `iat` before now.
+   rejects any access token issued, or refresh lineage started, before
+   now.
 4. Audit the access log for the 24h window before the rotation (sealed
    client_ids / sub / email are the investigation axes).
 

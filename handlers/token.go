@@ -80,6 +80,9 @@ type TokenConfig struct {
 	// config.DefaultRefreshTokenTTL, so a zero TokenConfig never mints
 	// already-expired tokens.
 	RefreshTokenTTL time.Duration
+	// RefreshFamilyMaxAge (REFRESH_FAMILY_MAX_AGE) caps a lineage's age
+	// from FamilyIssuedAt; ≤ 0 disables.
+	RefreshFamilyMaxAge time.Duration
 }
 
 // idpClaimReleaseTimeout bounds the release of a single-use claim after
@@ -478,6 +481,19 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 
 	if time.Now().After(refresh.ExpiresAt) {
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "refresh token expired")
+		return
+	}
+
+	// Before the claim, so a lineage ended by policy neither burns its
+	// claim nor revokes its family; same stamp as the cutoff above.
+	if cfg.RefreshFamilyMaxAge > 0 && time.Since(cutoffStamp) > cfg.RefreshFamilyMaxAge {
+		logger.Info("refresh_token_family_max_age",
+			zap.String("subject", refresh.Subject),
+			zap.String("family_id", refresh.FamilyID),
+			zap.Time("family_issued_at", cutoffStamp),
+			zap.String("max_age", cfg.RefreshFamilyMaxAge.String()),
+		)
+		writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "refresh token family exceeded its maximum age", codeRefreshFamilyMaxAge)
 		return
 	}
 

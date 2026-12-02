@@ -40,6 +40,12 @@ table](../../specs.md#oauth2-error-handling).)
   falling back to the administrator.
 - User report: "MCP server stopped working after a few days of
   uptime, restart fixes it."
+- A refresh refused with `error_code=refresh_family_max_age` (log
+  `refresh_token_family_max_age`) is not this runbook, even when the
+  client is also expired: `/token` checks the lineage's age before the
+  `client_id`, so past both `REFRESH_FAMILY_MAX_AGE` and the
+  registration expiry the refusal is `refresh_family_max_age`, not
+  `client_registration_expired`.
 
 > **Log volume:** the `access_denied_*` WARN lines are volume-bounded
 > by the default per-IP rate limiting plus zap's production sampling.
@@ -91,10 +97,10 @@ suggests they should:
 1. **Verify `CLIENT_REGISTRATION_TTL` is what you think.**
    `kubectl exec ... -- env | grep CLIENT_REGISTRATION_TTL`.
 2. **Check `REVOKE_BEFORE`.** `REVOKE_BEFORE` rejects access
-   tokens whose `iat` predates the cutoff, but does NOT shorten
-   `client_id` lifetime. If both fire on the same flow, the
-   user sees `invalid_client` (client_id check runs first); the
-   actual cause may be the token cutoff. Logs disambiguate.
+   tokens by `iat` and refresh lineages by their first issuance,
+   but does NOT shorten `client_id` lifetime. On `/token` the
+   cutoff runs before the `client_id` check, so when both apply
+   the refusal is `refresh_revoked_iat_cutoff`. Logs disambiguate.
 3. **Lengthen the TTL** for long-running deployments by setting
    `CLIENT_REGISTRATION_TTL=720h` (30d) or up to the 90d cap.
 4. **Disable expiry** with `CLIENT_REGISTRATION_TTL=0` when the

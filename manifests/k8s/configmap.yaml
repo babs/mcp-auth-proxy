@@ -61,6 +61,9 @@ data:
   # CLIENT_REGISTRATION_TTL to 0 or at least this value for DCR clients;
   # see docs/configuration.md for the security and Redis sizing trade-offs.
   # REFRESH_TOKEN_TTL: "168h"
+  # Cap on a refresh lineage's total age, off by default (empty, 0 or 0s);
+  # 0 or at least REFRESH_TOKEN_TTL. Applies to tokens already issued.
+  # REFRESH_FAMILY_MAX_AGE: ""
   COMPAT_ALLOW_STATELESS: "false"
 
   # Consent page on /authorize is ON by default at the code level

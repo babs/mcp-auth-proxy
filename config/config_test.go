@@ -2819,3 +2819,89 @@ func TestRefreshTTLWarnings(t *testing.T) {
 		})
 	}
 }
+
+// RTL-004-AC8, RTL-004-AC10: REFRESH_FAMILY_MAX_AGE parse, disable forms
+// and floor at the effective REFRESH_TOKEN_TTL.
+func TestLoad_RefreshFamilyMaxAge(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, ttl string
+		want           time.Duration
+		wantErr        bool
+	}{
+		{name: "unset_or_empty", raw: ""},
+		{name: "zero", raw: "0"},
+		{name: "zero_s", raw: "0s"},
+		{name: "equal_default_ttl", raw: "168h", want: 168 * time.Hour},
+		{name: "above_ttl", raw: "2160h", ttl: "1440h", want: 2160 * time.Hour},
+		{name: "equal_explicit_ttl", raw: "1440h", ttl: "1440h", want: 1440 * time.Hour},
+		{name: "below_default_ttl", raw: "167h", wantErr: true},
+		{name: "below_explicit_ttl", raw: "1439h", ttl: "1440h", wantErr: true},
+		{name: "negative", raw: "-1h", wantErr: true},
+		{name: "days_suffix", raw: "90d", wantErr: true},
+		{name: "garbage", raw: "garbage", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("REFRESH_TOKEN_TTL", tc.ttl)
+			t.Setenv("REFRESH_FAMILY_MAX_AGE", tc.raw)
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "REFRESH_FAMILY_MAX_AGE") {
+					t.Fatalf("Load = %v, want an error naming REFRESH_FAMILY_MAX_AGE", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.RefreshFamilyMaxAge != tc.want {
+				t.Errorf("RefreshFamilyMaxAge = %s, want %s", cfg.RefreshFamilyMaxAge, tc.want)
+			}
+		})
+	}
+}
+
+// RTL-004-AC10: warn when a non-zero REFRESH_FAMILY_MAX_AGE exceeds a
+// non-zero CLIENT_REGISTRATION_TTL (unset counts as 168h).
+func TestRefreshTTLWarnings_FamilyMaxAge(t *testing.T) {
+	const event = "refresh_family_max_age_exceeds_client_registration_ttl"
+	for _, tc := range []struct {
+		name, maxAge, crt string
+		wantWarn          bool
+	}{
+		{name: "crt_unset_counts_as_168h", maxAge: "2160h", wantWarn: true},
+		{name: "crt_shorter", maxAge: "2160h", crt: "720h", wantWarn: true},
+		{name: "crt_zero_never_expires", maxAge: "2160h", crt: "0"},
+		{name: "crt_equal", maxAge: "2160h", crt: "2160h"},
+		{name: "max_age_at_crt_default", maxAge: "168h"},
+		{name: "max_age_zero", maxAge: "0", crt: "24h"},
+		{name: "max_age_unset", crt: "24h"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("REFRESH_FAMILY_MAX_AGE", tc.maxAge)
+			t.Setenv("CLIENT_REGISTRATION_TTL", tc.crt)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			var got []Warning
+			for _, w := range cfg.RefreshTTLWarnings() {
+				if w.Event == event {
+					got = append(got, w)
+				}
+			}
+			if !tc.wantWarn {
+				if len(got) != 0 {
+					t.Fatalf("RefreshTTLWarnings() = %+v, want no %s", got, event)
+				}
+				return
+			}
+			if len(got) != 1 ||
+				!strings.Contains(got[0].Reason, "REFRESH_FAMILY_MAX_AGE="+cfg.RefreshFamilyMaxAge.String()) ||
+				!strings.Contains(got[0].Reason, "CLIENT_REGISTRATION_TTL="+cfg.ClientRegistrationTTL.String()) {
+				t.Fatalf("RefreshTTLWarnings() = %+v, want one %s naming both values", got, event)
+			}
+		})
+	}
+}

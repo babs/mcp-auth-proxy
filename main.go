@@ -108,6 +108,7 @@ func main() {
 		zap.Bool("tool_metrics_enabled", cfg.ToolMetricsEnabled),
 		zap.Int("tool_metrics_max_cardinality", cfg.ToolMetricsMaxCardinality),
 		zap.String("refresh_token_ttl", cfg.RefreshTokenTTL.String()),
+		zap.String("refresh_family_max_age", cfg.RefreshFamilyMaxAge.String()),
 	)
 
 	// Surface low-entropy secrets as a startup warning so operators notice
@@ -1108,6 +1109,7 @@ func newTokenConfig(cfg *config.Config, idpRefresher *handlers.IdPRefresher, idp
 		CIMDAllowedHosts:      cfg.CIMDAllowedHosts,
 		RefreshRaceGrace:      cfg.RefreshRaceGrace,
 		RefreshTokenTTL:       cfg.RefreshTokenTTL,
+		RefreshFamilyMaxAge:   cfg.RefreshFamilyMaxAge,
 		ForwardIdPToken:       cfg.UpstreamForwardIdPToken,
 		IdPRefresher:          idpRefresher,
 		IdPExchangeLimiter:    idpLimiter,

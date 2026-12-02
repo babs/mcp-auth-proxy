@@ -90,6 +90,10 @@ type Config struct {
 	// rotation re-arms it. Default DefaultRefreshTokenTTL, bounded to
 	// [1h, MaxRefreshTokenTTL]. env: REFRESH_TOKEN_TTL.
 	RefreshTokenTTL time.Duration
+	// RefreshFamilyMaxAge caps a refresh lineage's total age, counted
+	// from its first issuance; 0 disables. Never below RefreshTokenTTL.
+	// env: REFRESH_FAMILY_MAX_AGE.
+	RefreshFamilyMaxAge time.Duration
 	// refreshTTLExplicit keeps existing configurations silent: the
 	// RefreshTTLWarnings cross-check runs only when the operator set
 	// REFRESH_TOKEN_TTL.
@@ -502,6 +506,21 @@ func Load() (*Config, error) {
 		c.refreshTTLExplicit = true
 	}
 
+	if raw := os.Getenv("REFRESH_FAMILY_MAX_AGE"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("REFRESH_FAMILY_MAX_AGE must be a Go duration (e.g. 2160h, or 0 to disable): %w", err)
+		}
+		if d < 0 {
+			return nil, fmt.Errorf("REFRESH_FAMILY_MAX_AGE must not be negative (use 0 to disable), got %s", d)
+		}
+		// A cap shorter than one token's lifetime silently becomes the real lifetime.
+		if d > 0 && d < c.RefreshTokenTTL {
+			return nil, fmt.Errorf("REFRESH_FAMILY_MAX_AGE must be 0 or at least REFRESH_TOKEN_TTL (%s), got %s", c.RefreshTokenTTL, d)
+		}
+		c.RefreshFamilyMaxAge = d
+	}
+
 	if ag := os.Getenv("ALLOWED_GROUPS"); ag != "" {
 		for _, g := range strings.Split(ag, ",") {
 			if g = strings.TrimSpace(g); g != "" {
@@ -761,6 +780,12 @@ func (c *Config) RefreshTTLWarnings() []Warning {
 		out = append(out, Warning{
 			Event:  "refresh_token_ttl_exceeds_client_registration_ttl",
 			Reason: fmt.Sprintf("REFRESH_TOKEN_TTL=%s exceeds CLIENT_REGISTRATION_TTL=%s: DCR sessions end at the client registration expiry; set CLIENT_REGISTRATION_TTL=0 or at least REFRESH_TOKEN_TTL", c.RefreshTokenTTL, c.ClientRegistrationTTL),
+		})
+	}
+	if c.RefreshFamilyMaxAge > 0 && c.ClientRegistrationTTL > 0 && c.ClientRegistrationTTL < c.RefreshFamilyMaxAge {
+		out = append(out, Warning{
+			Event:  "refresh_family_max_age_exceeds_client_registration_ttl",
+			Reason: fmt.Sprintf("REFRESH_FAMILY_MAX_AGE=%s exceeds CLIENT_REGISTRATION_TTL=%s: DCR sessions end at the client registration expiry first; set CLIENT_REGISTRATION_TTL=0 or at least REFRESH_FAMILY_MAX_AGE", c.RefreshFamilyMaxAge, c.ClientRegistrationTTL),
 		})
 	}
 	return out
