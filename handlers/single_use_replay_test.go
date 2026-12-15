@@ -72,6 +72,7 @@ func mintConsentTokenWithJTI(t *testing.T, tm *token.Manager, jti string) string
 	t.Helper()
 	consent := sealedConsent{
 		JTI:           jti,
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		ClientName:    "Friendly App",
 		RedirectURI:   "https://app.example.com/cb",
@@ -127,6 +128,7 @@ func TestConsent_SingleUse_ReplayDetected(t *testing.T) {
 		form := url.Values{"consent_token": {consentToken}, "action": {"approve"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 		return rr
@@ -200,6 +202,7 @@ func TestConsent_Replay_DenyThenApproveFreshToken(t *testing.T) {
 		form := url.Values{"consent_token": {consentToken}, "action": {action}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 		return rr
@@ -241,6 +244,7 @@ func TestConsent_Replay_DoesNotExtendExpiry(t *testing.T) {
 	shortExpiry := time.Now().Add(30 * time.Second)
 	consent := sealedConsent{
 		JTI:           uuid.NewString(),
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		ClientName:    "Friendly App",
 		RedirectURI:   "https://app.example.com/cb",
@@ -260,6 +264,7 @@ func TestConsent_Replay_DoesNotExtendExpiry(t *testing.T) {
 		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 		return rr
@@ -298,6 +303,7 @@ func TestConsent_SingleUse_ClaimsBeforeDeny(t *testing.T) {
 		form := url.Values{"consent_token": {tok}, "action": {action}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 		return rr
@@ -330,6 +336,7 @@ func TestConsent_SingleUse_NilStoreFallback(t *testing.T) {
 		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 		return rr
@@ -359,6 +366,7 @@ func TestConsent_SingleUse_LegacyEmptyJTI(t *testing.T) {
 	form := url.Values{"consent_token": {tok}, "action": {"approve"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 
@@ -383,6 +391,7 @@ func TestConsent_SingleUse_StoreErrorFailClosed(t *testing.T) {
 	form := url.Values{"consent_token": {tok}, "action": {"approve"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
 

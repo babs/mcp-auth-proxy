@@ -215,6 +215,7 @@ const (
 	hintTransient        = "This is temporary. Wait a moment, then try again."
 	hintTransientRestart = "This is temporary. Wait a moment, then go back to the application and try again."
 	hintRestart          = "Go back to the application and start again."
+	hintConsentCookie    = "Make sure cookies are enabled for this site, then go back to the application and start again."
 	hintReconnect        = "Reconnect this service in your application; if that does not help, contact the administrator of this service and quote the code below."
 	hintContact          = "You can close this window. If you believe this is a mistake, contact the administrator of this service and quote the code below."
 	hintClientPublisher  = "The application you are connecting from is misconfigured. Contact its publisher, or the administrator of this service and quote the code below."
@@ -241,6 +242,8 @@ var codeHints = map[string]string{
 	codeConsentTokenInvalid:          hintRestart,
 	codeConsentTokenExpired:          hintRestart,
 	codeConsentTokenAudienceMismatch: hintRestart,
+	codeConsentOriginMismatch:        hintRestart,
+	codeConsentCookieInvalid:         hintConsentCookie,
 	// POST /consent request-shape rejections: a restarted flow produces
 	// a fresh well-formed submit, so none of these needs an operator.
 	codeConsentQueryParamsForbidden: hintRestart,

@@ -305,6 +305,41 @@ func rewriteDiscoverFailure(resp *http.Response) {
 	resp.Body = io.NopCloser(strings.NewReader(discoverFallbackBody))
 }
 
+// consentCookieNames mirrors handlers.ConsentCookieNameHTTPS / HTTP so
+// an upstream MCP backend sharing this origin cannot fixate or clobber
+// the proxy's consent CSRF cookie via Set-Cookie.
+var consentCookieNames = []string{"__Host-mcp_consent", "mcp_consent"}
+
+// stripConsentCookies drops any upstream Set-Cookie targeting the
+// proxy's consent CSRF cookies while leaving unrelated upstream cookies
+// intact.
+func stripConsentCookies(h http.Header) {
+	raw := h.Values("Set-Cookie")
+	if len(raw) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(raw))
+	for _, v := range raw {
+		name, _, _ := strings.Cut(v, "=")
+		name = strings.TrimSpace(name)
+		blocked := false
+		for _, reserved := range consentCookieNames {
+			if strings.EqualFold(name, reserved) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == 0 {
+		h.Del("Set-Cookie")
+		return
+	}
+	h["Set-Cookie"] = kept
+}
+
 // Config holds optional settings for the reverse-proxy Handler.
 type Config struct {
 	// UpstreamAuthorization, when non-empty, is set verbatim as the
@@ -400,6 +435,7 @@ func Handler(upstreamURL string, logger *zap.Logger, cfg Config) (http.Handler, 
 		// turn the answer into a 502.
 		ModifyResponse: func(resp *http.Response) error {
 			rewriteDiscoverFailure(resp)
+			stripConsentCookies(resp.Header)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

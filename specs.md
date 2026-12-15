@@ -362,9 +362,11 @@ Always registered. Driven by the consent form rendered at step 3 of `/authorize`
 
 **Form fields:** `consent_token` (sealed blob from the GET-side render), `action` (`approve` or `deny`).
 
-**Guards (same shape as `/token`, except the `Authorization` rejection):**
+**Guards (same shape as `/token`, except the `Authorization` rejection and CSRF controls):**
 - `r.URL.RawQuery != ""` → 400. The sealed token would otherwise leak into access logs / browser history / Referer.
 - `Authorization` header present → 400 `invalid_request` + `error_code=consent_auth_header_present`, no challenge. The endpoint advertises no client-auth scheme; a 401 would require a `WWW-Authenticate` challenge (RFC 7235 §3.1) that pops a browser credential dialog on an endpoint rejecting credentials by design.
+- Cross-origin rejection → 403 `invalid_request` + `error_code=consent_origin_mismatch` (`mcp_auth_access_denied_total{reason="consent_csrf"}`) whenever `Sec-Fetch-Site` is present and not `same-origin`, `Origin` is present and does not match `PROXY_BASE_URL`, or either header is repeated.
+- Browser-binding cookie → when rendering the consent page, the proxy sets a `SameSite=Strict; HttpOnly; Path=/` cookie (`__Host-mcp_consent` with `Secure` on HTTPS, `mcp_consent` on HTTP loopback dev; reused when already valid so parallel tabs stay usable) and seals its SHA-256 digest in `sealedConsent.BrowserNonce`. `POST /consent` verifies the digest in constant time before claiming `jti`, rejecting missing, mismatched, or unbound tokens with 403 `invalid_request` + `error_code=consent_cookie_invalid` (`mcp_auth_access_denied_total{reason="consent_csrf"}`). The reverse proxy strips upstream `Set-Cookie` headers naming those cookies so a backend on the same origin cannot fixate them.
 - Body capped at 1 MB; repeated `consent_token` / `action` fields rejected.
 
 **Behavior:**
@@ -725,6 +727,8 @@ type OAuthError struct {
 | `session_expired` / `session_audience_mismatch` / `callback_params_missing` | `/callback` flow state is unusable; the page tells the user to start again | `invalid_request` |
 | `session_unknown` | `/callback` state cannot be opened. Paired `error` is `invalid_request`, **or** the allowlisted IdP `error` when the IdP itself returned one | `invalid_request` (or the IdP's) |
 | `consent_token_missing` / `consent_token_invalid` / `consent_token_expired` / `consent_token_audience_mismatch` | `/consent` flow state is unusable; same "start again" advice | `invalid_request` |
+| `consent_origin_mismatch` | `POST /consent` rejected by Fetch Metadata (`Sec-Fetch-Site`) or `Origin` check (CSRF defense; metric `consent_csrf`) | `invalid_request` |
+| `consent_cookie_invalid` | `POST /consent` missing or mismatched browser-binding consent cookie (`__Host-mcp_consent` on HTTPS, `mcp_consent` on HTTP dev; metric `consent_csrf`) | `invalid_request` |
 | `idp_exchange_failed` / `id_token_missing` / `id_token_claims_unparsable` | Upstream IdP failed the exchange or returned an unusable id_token | `server_error` |
 | `callback_state_replay` | `/callback` replayed (requires Redis); metric: `mcp_auth_replay_detected_total{kind="callback_state"}` — not an `access_denied_total` reason | `invalid_request` |
 | `idp_exchange_throttled` | Outbound IdP exchange throttled (`IDP_EXCHANGE_RATE_PER_SEC`) — at `/callback`, and at `/token` in forwarding mode, where the code or refresh token stays usable for the retry (`invalid_grant` instead if it could not be given back) | `temporarily_unavailable` (or `invalid_grant` at `/token`) |

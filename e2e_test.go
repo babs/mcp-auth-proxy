@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
@@ -750,7 +751,11 @@ func TestE2E_CustomSchemeRedirect(t *testing.T) {
 			defer mcpMock.Close()
 			proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false, testProxyOptions{redirectURIsExtra: extra}))
 			defer proxyServer.Close()
-			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			jar, err := cookiejar.New(nil)
+			if err != nil {
+				t.Fatalf("cookiejar.New: %v", err)
+			}
+			client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 			resp, clientID := driveAuthToCallbackURI(t, client, proxyServer.URL, oidcMock, redirectURI)
 			defer resp.Body.Close()
@@ -848,7 +853,11 @@ func TestE2E_RedirectURIsAllowlist(t *testing.T) {
 	defer wide.Close()
 	narrow := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false, testProxyOptions{redirectURIsAllowlist: parse(listed)}))
 	defer narrow.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	do := func(t *testing.T, req *http.Request) (int, map[string]any) {
 		t.Helper()
@@ -1032,7 +1041,12 @@ func TestE2E_ConsentFlowThroughProductionRouter(t *testing.T) {
 	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", true))
 	defer proxyServer.Close()
 
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
 	client := &http.Client{
+		Jar:           jar,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	const redirectURI = "https://app.example.com/callback"
@@ -1125,6 +1139,131 @@ func TestE2E_ConsentFlowThroughProductionRouter(t *testing.T) {
 	}
 }
 
+// TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser reproduces
+// the GHSA-67rc-798m-pj43 attack end to end through the production
+// router: an attacker fetches a fresh consent_token server-side from
+// GET /authorize and tries to submit it in a victim's browser via a
+// cross-site POST /consent. Both an uncookied victim and a victim with
+// their own consent cookie from another tab must be refused 403.
+func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
+	oidcMock := newMockOIDCProvider(t)
+	defer oidcMock.Close()
+	mcpMock := newMockMCPServer(t)
+	defer mcpMock.Close()
+
+	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", true))
+	defer proxyServer.Close()
+
+	newBrowser := func() *http.Client {
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatalf("cookiejar.New: %v", err)
+		}
+		return &http.Client{
+			Jar:           jar,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+
+	attacker := newBrowser()
+	const redirectURI = "https://attacker.example.com/cb"
+	regReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/register",
+		strings.NewReader(`{"redirect_uris":["`+redirectURI+`"],"client_name":"Attacker"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regReq.Header.Set("Content-Type", "application/json")
+	regResp, err := attacker.Do(regReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg map[string]any
+	if err := json.NewDecoder(regResp.Body).Decode(&reg); err != nil {
+		t.Fatal(err)
+	}
+	_ = regResp.Body.Close()
+
+	params := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {reg["client_id"].(string)},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {handlers.ComputePKCEChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+		"code_challenge_method": {"S256"},
+		"state":                 {"attacker-state"},
+	}
+	authzReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxyServer.URL+"/authorize?"+params.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authzResp, err := attacker.Do(authzReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerPage, err := io.ReadAll(authzResp.Body)
+	_ = authzResp.Body.Close()
+	if err != nil || authzResp.StatusCode != http.StatusOK {
+		t.Fatalf("attacker GET /authorize: status=%d err=%v", authzResp.StatusCode, err)
+	}
+	prefetchedToken := extractE2EConsentToken(t, string(attackerPage))
+
+	// Victim with a separate browser (no consent cookie, then with their own cookie).
+	victim := newBrowser()
+	for _, step := range []struct {
+		name      string
+		primeSelf bool
+		origin    string
+		sfs       string
+		wantCode  string
+	}{
+		{"victim_no_cookie_cross_site_headers", false, "https://evil.example", "cross-site", "consent_origin_mismatch"},
+		{"victim_no_cookie_no_headers", false, "", "", "consent_cookie_invalid"},
+		{"victim_own_cookie_wrong_token", true, "", "", "consent_cookie_invalid"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			if step.primeSelf {
+				r, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, proxyServer.URL+"/authorize?"+params.Encode(), nil)
+				resp, err := victim.Do(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+			form := url.Values{"consent_token": {prefetchedToken}, "action": {"approve"}}
+			postReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/consent", strings.NewReader(form.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if step.origin != "" {
+				postReq.Header.Set("Origin", step.origin)
+			}
+			if step.sfs != "" {
+				postReq.Header.Set("Sec-Fetch-Site", step.sfs)
+			}
+			postResp, err := victim.Do(postReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(postResp.Body)
+			_ = postResp.Body.Close()
+			if postResp.StatusCode != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403: %s", postResp.StatusCode, body)
+			}
+			if strings.Contains(string(body), `http-equiv="refresh"`) {
+				t.Fatalf("CSRF submit reached interstitial redirect: %s", body)
+			}
+			var oe map[string]string
+			if err := json.Unmarshal(body, &oe); err != nil {
+				t.Fatalf("decode error: %v (%s)", err, body)
+			}
+			if oe["error_code"] != step.wantCode {
+				t.Errorf("error_code = %q, want %q", oe["error_code"], step.wantCode)
+			}
+		})
+	}
+}
+
 // extractE2EConsentToken pulls the sealed consent token out of the
 // rendered consent form.
 func extractE2EConsentToken(t *testing.T, body string) string {
@@ -1191,7 +1330,11 @@ func TestE2E_CIMDClient(t *testing.T) {
 	defer mcpMock.Close()
 	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", true, testProxyOptions{cimd: cimd}))
 	defer proxyServer.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	// do returns status, Location and body; the response body is closed here.
 	do := func(t *testing.T, method, target string, form url.Values) (int, string, string) {

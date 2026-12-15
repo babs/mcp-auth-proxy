@@ -1040,3 +1040,58 @@ func TestRewriteDiscoverFailure_ClosesWithoutReading(t *testing.T) {
 		t.Errorf("status = %d, want 400", resp.StatusCode)
 	}
 }
+
+// TestProxy_StripsUpstreamConsentCookies verifies that an upstream MCP
+// backend sharing the proxy origin cannot overwrite or fixate the
+// proxy's consent CSRF cookies via Set-Cookie, while unrelated upstream
+// cookies pass through untouched.
+func TestProxy_StripsUpstreamConsentCookies(t *testing.T) {
+	t.Run("strips_consent_keeps_unrelated", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Add("Set-Cookie", "__Host-mcp_consent=attacker; Path=/; Secure; HttpOnly")
+			w.Header().Add("Set-Cookie", "mcp_consent=attacker; Path=/")
+			w.Header().Add("Set-Cookie", " __HOST-MCP_CONSENT =attacker; Path=/")
+			w.Header().Add("Set-Cookie", "upstream_session=keep-me; Path=/; HttpOnly")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+
+		handler, err := Handler(upstream.URL, zap.NewNop(), Config{})
+		if err != nil {
+			t.Fatalf("Handler: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.ContextSubject, "u"))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rr.Code)
+		}
+		got := rr.Result().Header.Values("Set-Cookie")
+		if len(got) != 1 || got[0] != "upstream_session=keep-me; Path=/; HttpOnly" {
+			t.Errorf("Set-Cookie = %q, want only upstream_session", got)
+		}
+	})
+
+	t.Run("removes_header_when_only_consent_cookies", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Add("Set-Cookie", "__Host-mcp_consent=attacker; Path=/")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer upstream.Close()
+
+		handler, err := Handler(upstream.URL, zap.NewNop(), Config{})
+		if err != nil {
+			t.Fatalf("Handler: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.ContextSubject, "u"))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+
+		if got := rr.Result().Header.Values("Set-Cookie"); len(got) != 0 {
+			t.Errorf("Set-Cookie = %q, want absent", got)
+		}
+	})
+}

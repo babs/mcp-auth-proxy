@@ -54,6 +54,8 @@ func TestErrorCodeValues_ArePinned(t *testing.T) {
 		codeConsentTokenInvalid:          "consent_token_invalid",
 		codeConsentTokenExpired:          "consent_token_expired",
 		codeConsentTokenAudienceMismatch: "consent_token_audience_mismatch",
+		codeConsentOriginMismatch:        "consent_origin_mismatch",
+		codeConsentCookieInvalid:         "consent_cookie_invalid",
 		codeConsentQueryParamsForbidden:  "consent_query_params_forbidden",
 		codeConsentAuthHeaderPresent:     "consent_auth_header_present",
 		codeConsentBodyTooLarge:          "consent_body_too_large",
@@ -214,8 +216,18 @@ func TestBrowserCallSites_EmitDocumentedErrorCode(t *testing.T) {
 		{"consent_token_invalid", consentH,
 			consentPost("/consent", "consent_token=garbage&action=approve"),
 			codeConsentTokenInvalid, hintRestart},
+		{"consent_origin_mismatch", consentH,
+			withHeader(consentPost("/consent", "action=approve"), "Sec-Fetch-Site", "cross-site"),
+			codeConsentOriginMismatch, hintRestart},
+		{"consent_cookie_invalid", consentH,
+			consentPost("/consent", "consent_token="+url.QueryEscape(mintConsentToken(t, tm, "https://app.example.com/cb", "s"))+"&action=approve"),
+			codeConsentCookieInvalid, hintConsentCookie},
 		{"consent_action_invalid", consentH,
-			consentPost("/consent", "consent_token="+url.QueryEscape(mintConsentToken(t, tm, "https://app.example.com/cb", "s"))+"&action=shrug"),
+			func() *http.Request {
+				req := consentPost("/consent", "consent_token="+url.QueryEscape(mintConsentToken(t, tm, "https://app.example.com/cb", "s"))+"&action=shrug")
+				attachTestConsentCookie(req)
+				return req
+			}(),
 			codeConsentActionInvalid, hintRestart},
 		{"callback_params_missing", callbackH,
 			httptest.NewRequest(http.MethodGet, "/callback", nil),
@@ -348,6 +360,8 @@ var descToCode = map[string]string{
 	"Consent: consent token expired":                                                                       codeConsentTokenExpired,
 	"Consent: consent token invalid or expired":                                                            codeConsentTokenInvalid,
 	"Consent: consent token is required":                                                                   codeConsentTokenMissing,
+	"Consent: cross-origin consent submission is not allowed":                                              codeConsentOriginMismatch,
+	"Consent: consent session cookie is missing or does not match":                                         codeConsentCookieInvalid,
 	"Consent: malformed form body":                                                                         codeConsentFormMalformed,
 	"Consent: replay store unavailable":                                                                    codeReplayStoreUnavailable,
 	"Consent: request body exceeds the 1 MB cap":                                                           codeConsentBodyTooLarge,
