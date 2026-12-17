@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // extractNavTarget pulls the navigation target out of an
@@ -723,6 +725,12 @@ func TestAuthorize_RenderConsent_SetsBrowserBindingCookie(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rr.Code)
 		}
+		if got := rr.Header().Get("Referrer-Policy"); got != "same-origin" {
+			t.Errorf("Referrer-Policy = %q, want %q", got, "same-origin")
+		}
+		if !strings.Contains(rr.Body.String(), `<meta name="referrer" content="same-origin">`) {
+			t.Errorf("consent HTML missing <meta name=\"referrer\" content=\"same-origin\">")
+		}
 		cookies := rr.Result().Cookies()
 		if len(cookies) != 1 {
 			t.Fatalf("got %d Set-Cookie headers, want 1", len(cookies))
@@ -844,6 +852,17 @@ func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
 	attackerToken := extractConsentToken(t, getRR.Body.String())
 	attackerCookie := getRR.Result().Cookies()[0]
 
+	// Second fresh token bound to the same browser cookie so a second
+	// legitimate-submit case does not collide on the single-use JTI.
+	getReq2 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+q.Encode(), nil)
+	getReq2.AddCookie(attackerCookie)
+	getRR2 := httptest.NewRecorder()
+	authorizeConsentEnabled(tm)(getRR2, getReq2)
+	if getRR2.Code != http.StatusOK {
+		t.Fatalf("second GET /authorize = %d", getRR2.Code)
+	}
+	nullOriginToken := extractConsentToken(t, getRR2.Body.String())
+
 	unboundToken, err := tm.SealJSON(sealedConsent{
 		JTI:           uuid.NewString(),
 		ClientID:      uuid.NewString(),
@@ -924,11 +943,52 @@ func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
 			wantCode: codeConsentOriginMismatch,
 		},
 		{
-			name:     "origin_null_sandboxed_iframe",
+			name:     "origin_null_without_sec_fetch_site",
 			token:    attackerToken,
 			cookies:  []*http.Cookie{attackerCookie},
 			headers:  map[string][]string{"Origin": {"null"}},
 			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_null_with_sec_fetch_site_cross_site",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"cross-site"}, "Origin": {"null"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_null_with_sec_fetch_site_none",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"none"}, "Origin": {"null"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_null_repeated_with_sec_fetch_site_same_origin",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {"null", "null"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_uppercase_null_with_sec_fetch_site_same_origin",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {"NULL"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_cross_origin_with_sec_fetch_site_same_origin",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {"https://evil.example.com"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_null_with_sec_fetch_site_same_origin_missing_cookie",
+			token:    attackerToken,
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {"null"}},
+			wantCode: codeConsentCookieInvalid,
 		},
 		{
 			name:     "origin_http_scheme_downgrade",
@@ -956,6 +1016,13 @@ func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
 			token:     attackerToken,
 			cookies:   []*http.Cookie{{Name: ConsentCookieNameHTTPS, Value: "not-valid"}, attackerCookie},
 			headers:   map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {testBaseURL + ":443"}},
+			wantAllow: true,
+		},
+		{
+			name:      "origin_null_with_sec_fetch_site_same_origin_and_matching_cookie",
+			token:     nullOriginToken,
+			cookies:   []*http.Cookie{attackerCookie},
+			headers:   map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {"null"}},
 			wantAllow: true,
 		},
 	}
@@ -997,5 +1064,39 @@ func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
 				t.Errorf("AccessDenied{consent_csrf} delta = %v, want 1", got)
 			}
 		})
+	}
+}
+
+func TestConsent_CSRF_LogsSanitizedOriginHeaders(t *testing.T) {
+	tm := newTestTokenManager(t)
+	core, logs := observer.New(zapcore.WarnLevel)
+	logger := zap.New(core)
+
+	form := url.Values{"consent_token": {"unused"}, "action": {"approve"}}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "cross-site\r\n"+strings.Repeat("b", 300))
+	req.Header.Set("Origin", "https://evil.example\r\n"+strings.Repeat("a", 300))
+
+	rr := httptest.NewRecorder()
+	Consent(tm, logger, testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rr.Code)
+	}
+	entries := logs.FilterMessage("consent_csrf_rejected").All()
+	if len(entries) != 1 {
+		t.Fatalf("got %d consent_csrf_rejected logs, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["reason"] != "sec_fetch_site" {
+		t.Errorf("reason = %v, want sec_fetch_site", fields["reason"])
+	}
+	loggedSFS, _ := fields["sec_fetch_site"].(string)
+	if strings.ContainsAny(loggedSFS, "\r\n") || len(loggedSFS) > 200 || !strings.HasPrefix(loggedSFS, "cross-site") {
+		t.Errorf("logged sec_fetch_site not sanitized/clamped: %q (len=%d)", loggedSFS, len(loggedSFS))
+	}
+	loggedOrigin, _ := fields["origin"].(string)
+	if strings.ContainsAny(loggedOrigin, "\r\n") || len(loggedOrigin) > 200 || !strings.HasPrefix(loggedOrigin, "https://evil.example") {
+		t.Errorf("logged origin not sanitized/clamped: %q (len=%d)", loggedOrigin, len(loggedOrigin))
 	}
 }
