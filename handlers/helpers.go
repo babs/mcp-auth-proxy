@@ -102,6 +102,8 @@ const (
 	codeConsentTokenInvalid          = "consent_token_invalid"
 	codeConsentTokenExpired          = "consent_token_expired"
 	codeConsentTokenAudienceMismatch = "consent_token_audience_mismatch"
+	codeConsentOriginMismatch        = "consent_origin_mismatch"
+	codeConsentCookieInvalid         = "consent_cookie_invalid"
 	codeConsentQueryParamsForbidden  = "consent_query_params_forbidden"
 	codeConsentAuthHeaderPresent     = "consent_auth_header_present"
 	codeConsentBodyTooLarge          = "consent_body_too_large"
@@ -243,12 +245,12 @@ type sealedCode struct {
 	IdPRefreshToken string `json:"idp_rt,omitempty"`
 }
 
-// sealedConsent carries validated /authorize parameters across the
-// proxy-rendered consent screen. The blob is both the CSRF token
-// for the POST /consent submission and the data needed to replay
-// /authorize Phase 3 (mint nonce + upstream PKCE verifier, seal
-// sealedSession, redirect to IdP) without re-validating the
-// client_id and redirect_uri the user just saw on the screen.
+// sealedConsent carries validated /authorize parameters and the
+// browser-binding cookie digest (BrowserNonce) across the
+// proxy-rendered consent screen, so POST /consent can verify browser
+// origin and replay /authorize Phase 3 (mint nonce + upstream PKCE
+// verifier, seal sealedSession, redirect to IdP) without re-validating
+// the client_id and redirect_uri the user just saw on the screen.
 //
 // Lifetime is bounded to consentTTL (5 min — long enough for a
 // human to read the page, short enough to bound a stolen blob's
@@ -261,9 +263,15 @@ type sealedConsent struct {
 	// one is dead once redeemed). Empty on tokens sealed before this
 	// field existed — /consent then falls through to the prior
 	// stateless behavior for that token.
-	JTI        string `json:"jti,omitempty"`
-	ClientID   string `json:"cid"`
-	ClientName string `json:"cn,omitempty"`
+	JTI string `json:"jti,omitempty"`
+	// BrowserNonce is the base64url SHA-256 digest of the per-browser
+	// consent cookie set when rendering the consent page. POST /consent
+	// refuses any token whose digest is empty or does not match the
+	// caller's cookie, preventing cross-site submission of a token
+	// pre-fetched server-side from GET /authorize.
+	BrowserNonce string `json:"bn,omitempty"`
+	ClientID     string `json:"cid"`
+	ClientName   string `json:"cn,omitempty"`
 	// ClientHost is the client_id URL host (port kept) of a Client ID
 	// Metadata Document client, shown next to the name; empty for DCR.
 	ClientHost string `json:"ch,omitempty"`

@@ -16,6 +16,9 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/babs/mcp-auth-proxy/config"
+	"github.com/babs/mcp-auth-proxy/handlers"
+	"github.com/babs/mcp-auth-proxy/middleware"
+	"github.com/babs/mcp-auth-proxy/proxy"
 	"github.com/babs/mcp-auth-proxy/replay"
 	"github.com/babs/mcp-auth-proxy/token"
 )
@@ -222,5 +225,30 @@ func TestRedirectPolicyWiring(t *testing.T) {
 	if tc := newTokenConfig(cfg, nil, nil, nil, cimd); !tc.CIMDEnabled || !slices.Equal(tc.RedirectURIsAllowlist.Entries(), allow.Entries()) ||
 		!slices.Equal(tc.RedirectURIsExtra.Entries(), extra.Entries()) {
 		t.Errorf("token config lists = %v / %v, want %v / %v", tc.RedirectURIsAllowlist.Entries(), tc.RedirectURIsExtra.Entries(), allow.Entries(), extra.Entries())
+	}
+}
+
+// TestProxyConsentCookieNames_MatchHandlers pins that proxy.Handler
+// strips the exact cookie names handlers.Consent uses, so renaming one
+// without updating the other fails here.
+func TestProxyConsentCookieNames_MatchHandlers(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Set-Cookie", handlers.ConsentCookieNameHTTPS+"=forged; Path=/; Secure")
+		w.Header().Add("Set-Cookie", handlers.ConsentCookieNameHTTP+"=forged; Path=/")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	h, err := proxy.Handler(upstream.URL, zap.NewNop(), proxy.Config{})
+	if err != nil {
+		t.Fatalf("proxy.Handler: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.ContextSubject, "u"))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if got := rr.Result().Header.Values("Set-Cookie"); len(got) != 0 {
+		t.Errorf("proxy forwarded consent Set-Cookie headers %q; proxy/proxy.go consentCookieNames drifted from handlers", got)
 	}
 }

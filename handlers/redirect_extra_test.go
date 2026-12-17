@@ -375,6 +375,7 @@ func TestCustomSchemeRedirect_ErrorEnvelope(t *testing.T) {
 			form := url.Values{"consent_token": {mintConsentToken(t, tm, tc.uri, "st")}, "action": {"deny"}}
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			attachTestConsentCookie(req)
 			rr := httptest.NewRecorder()
 			Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 			loc := extractNavTarget(t, rr)

@@ -2,6 +2,9 @@ package handlers
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"html/template"
@@ -27,6 +30,118 @@ import (
 // user just saw, not an attacker-chosen one) has minimal residual
 // value.
 const consentTTL = 5 * time.Minute
+
+// Consent cookie names bound to sealedConsent.BrowserNonce. HTTPS uses
+// the __Host- prefix (RFC 6265bis §4.1.3.2: Secure, Path=/, no Domain)
+// so no sibling subdomain can fixate it; plain HTTP loopback dev drops
+// the prefix because browsers reject __Host- without Secure.
+const (
+	ConsentCookieNameHTTPS = "__Host-mcp_consent"
+	ConsentCookieNameHTTP  = "mcp_consent"
+)
+
+const consentNonceHexLen = 32 // 16 random bytes hex-encoded
+
+func consentCookieConfig(baseURL string) (name string, secure bool) {
+	if strings.HasPrefix(strings.ToLower(baseURL), "https://") {
+		return ConsentCookieNameHTTPS, true
+	}
+	return ConsentCookieNameHTTP, false
+}
+
+func validConsentNonce(s string) bool {
+	if len(s) != consentNonceHexLen {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func hashConsentNonce(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// resolveConsentNonce reuses an existing valid consent cookie from the
+// same browser so parallel auth tabs do not invalidate each other, or
+// mints a fresh 128-bit nonce when absent or malformed.
+func resolveConsentNonce(r *http.Request, cookieName string) (string, error) {
+	if r != nil {
+		for _, c := range r.CookiesNamed(cookieName) {
+			if validConsentNonce(c.Value) {
+				return c.Value, nil
+			}
+		}
+	}
+	b := make([]byte, consentNonceHexLen/2)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func consentCookieMatches(r *http.Request, cookieName, expectedHash string) (bool, string) {
+	if expectedHash == "" {
+		return false, "token_unbound"
+	}
+	cookies := r.CookiesNamed(cookieName)
+	if len(cookies) == 0 {
+		return false, "cookie_missing"
+	}
+	for _, c := range cookies {
+		if !validConsentNonce(c.Value) {
+			continue
+		}
+		got := hashConsentNonce(c.Value)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(expectedHash)) == 1 {
+			return true, ""
+		}
+	}
+	return false, "cookie_mismatch"
+}
+
+// consentOriginAllowed rejects cross-origin browser submissions based
+// on Fetch Metadata and Origin headers. When both headers are absent
+// (non-browser callers or pre-Fetch-Metadata browsers), the mandatory
+// browser-binding cookie check below still enforces same-browser origin.
+func consentOriginAllowed(r *http.Request, baseURL string) (bool, string) {
+	sfs := r.Header.Values("Sec-Fetch-Site")
+	if len(sfs) > 1 {
+		return false, "sec_fetch_site_repeated"
+	}
+	if len(sfs) == 1 && sfs[0] != "same-origin" {
+		return false, "sec_fetch_site"
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) > 1 {
+		return false, "origin_repeated"
+	}
+	if len(origins) == 1 && !equalOrigin(origins[0], baseURL) {
+		return false, "origin_mismatch"
+	}
+	return true, ""
+}
+
+func equalOrigin(origin, baseURL string) bool {
+	if origin == "" || origin == "null" || strings.Contains(origin, "#") {
+		return false
+	}
+	ou, err := url.Parse(origin)
+	if err != nil || ou.Scheme == "" || ou.Host == "" || ou.Opaque != "" || ou.User != nil ||
+		ou.Path != "" || ou.RawQuery != "" || ou.ForceQuery || ou.Fragment != "" || ou.RawFragment != "" {
+		return false
+	}
+	bu, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(ou.Scheme, bu.Scheme) && equalHostPort(ou, bu)
+}
 
 // consentPageData is the model passed to the embedded HTML template.
 // All fields go through html/template's contextual escaping so an
@@ -231,6 +346,15 @@ func consentNavError(w http.ResponseWriter, r *http.Request, logger *zap.Logger,
 // banner — set only by the POST /consent replay re-render; the
 // GET /authorize first render passes false.
 func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, logger *zap.Logger, baseURL, resourceName string, consent sealedConsent, replayNotice bool) {
+	cookieName, secure := consentCookieConfig(baseURL)
+	nonce, err := resolveConsentNonce(r, cookieName)
+	if err != nil {
+		logger.Error("consent_nonce_failed", zap.Error(err))
+		consentNavError(w, r, logger, consent, "server_error", "internal error", baseURL)
+		return
+	}
+	consent.BrowserNonce = hashConsentNonce(nonce)
+
 	consentToken, err := tm.SealJSON(consent, token.PurposeConsent)
 	if err != nil {
 		logger.Error("consent_seal_failed", zap.Error(err))
@@ -253,6 +377,19 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 		ReplayNotice:     replayNotice,
 	}
 
+	// Bind the rendered page to this browser before headers are flushed.
+	// SameSite=Strict prevents cross-site form POSTs from carrying it;
+	// __Host- on HTTPS prevents sibling subdomains from fixating it.
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure is true for every https:// baseURL (__Host- prefix) and false only on http:// loopback dev
+		Name:     cookieName,
+		Value:    nonce,
+		Path:     "/",
+		MaxAge:   int(consentTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteStrictMode,
+	})
+
 	// Consent page must not be cached: a back-button replay after a
 	// completed flow would re-show the form against a stale (and
 	// possibly already-redeemed) consent token — renderHTMLPage marks
@@ -267,6 +404,7 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 	// origin. form-action is 'self'-only — the POST is answered by
 	// the same-origin interstitial, see consentPageCSP.
 	if err := renderHTMLPage(w, "consent", http.StatusOK, consentPageCSP, consentTmpl, data); err != nil {
+		w.Header().Del("Set-Cookie")
 		logger.Error("consent_template_execute_failed", zap.Error(err))
 		consentNavError(w, r, logger, consent, "server_error", "internal error", baseURL)
 	}
@@ -320,9 +458,16 @@ type ConsentConfig struct {
 // registered redirect_uri carrying `error=access_denied` per
 // RFC 6749 §4.1.2.1.
 //
-// CSRF: the sealedConsent itself is the CSRF token (audience- and
-// purpose-bound, 5-min TTL). A POST without a valid consent_token
-// is rejected.
+// CSRF: two independent controls guard POST /consent:
+//  1. Cross-origin rejection via Sec-Fetch-Site and Origin against
+//     baseURL (rejects cross-site form submits before touching the
+//     token or replay store).
+//  2. Browser-binding cookie: renderConsent sets an HttpOnly,
+//     SameSite=Strict cookie (__Host-mcp_consent on HTTPS) and seals
+//     its SHA-256 digest into sealedConsent.BrowserNonce. POST /consent
+//     verifies the match in constant time before claiming JTI, so a
+//     consent_token pre-fetched server-side from GET /authorize cannot
+//     be auto-submitted in a victim's browser.
 //
 // Replay defense: when ConsentConfig.ReplayStore is wired, the
 // consent token's JTI is claimed single-use before either branch
@@ -368,6 +513,15 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 			return
 		}
 
+		// Defense in depth: reject cross-origin form POSTs before parsing
+		// the token or touching the replay store.
+		if ok, reason := consentOriginAllowed(r, baseURL); !ok {
+			metrics.AccessDenied.WithLabelValues("consent_csrf").Inc()
+			logger.Warn("consent_csrf_rejected", zap.String("reason", reason))
+			writeOAuthError(w, r, http.StatusForbidden, "invalid_request", "cross-origin consent submission is not allowed", codeConsentOriginMismatch)
+			return
+		}
+
 		if err := r.ParseForm(); err != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
@@ -403,6 +557,19 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 		}
 		if time.Now().After(consent.ExpiresAt) {
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "consent token expired", codeConsentTokenExpired)
+			return
+		}
+
+		// Verify the token was minted for this browser before claiming JTI,
+		// so a cross-site submit cannot burn a victim's slot or reach the IdP.
+		cookieName, _ := consentCookieConfig(baseURL)
+		if ok, reason := consentCookieMatches(r, cookieName, consent.BrowserNonce); !ok {
+			metrics.AccessDenied.WithLabelValues("consent_csrf").Inc()
+			logger.Warn("consent_csrf_rejected",
+				zap.String("reason", reason),
+				zap.String("client_id", consent.ClientID),
+			)
+			writeOAuthError(w, r, http.StatusForbidden, "invalid_request", "consent session cookie is missing or does not match", codeConsentCookieInvalid)
 			return
 		}
 

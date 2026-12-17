@@ -1011,6 +1011,8 @@ func TestErrorPageHint(t *testing.T) {
 		{http.StatusBadRequest, codeConsentTokenInvalid, hintRestart},
 		{http.StatusBadRequest, codeConsentTokenExpired, hintRestart},
 		{http.StatusBadRequest, codeConsentTokenAudienceMismatch, hintRestart},
+		{http.StatusForbidden, codeConsentOriginMismatch, hintRestart},
+		{http.StatusForbidden, codeConsentCookieInvalid, hintConsentCookie},
 		// The user cannot clear these — only an operator or the IdP can.
 		{http.StatusForbidden, codeGroupNotAllowed, hintContact},
 		{http.StatusForbidden, codeEmailNotVerified, hintVerifyEmail},

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/babs/mcp-auth-proxy/metrics"
+	"github.com/babs/mcp-auth-proxy/replay"
 	"github.com/babs/mcp-auth-proxy/token"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -172,6 +173,7 @@ func TestConsent_DenyRedirectsAccessDenied(t *testing.T) {
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 
@@ -213,6 +215,7 @@ func TestConsent_ApproveRedirectsToIdP(t *testing.T) {
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 
@@ -266,6 +269,7 @@ func TestConsent_ApproveSvrPKCE_H6(t *testing.T) {
 	// empty CodeChallenge — the production shape /authorize seals
 	// when PKCE_REQUIRED=false AND client omitted code_challenge.
 	consent := sealedConsent{
+		BrowserNonce:          hashConsentNonce(testConsentNonce),
 		ClientID:              uuid.New().String(),
 		ClientName:            "Relaxed Client",
 		RedirectURI:           "https://app.example.com/cb",
@@ -288,6 +292,7 @@ func TestConsent_ApproveSvrPKCE_H6(t *testing.T) {
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 
@@ -391,6 +396,7 @@ func TestConsent_DecisionCounters(t *testing.T) {
 		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
 		rr := httptest.NewRecorder()
 		Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 		if rr.Code != http.StatusOK {
@@ -486,6 +492,7 @@ func TestConsent_RejectsBadInputs(t *testing.T) {
 			}
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			attachTestConsentCookie(req)
 			if tc.extraHeader[0] != "" {
 				req.Header.Set(tc.extraHeader[0], tc.extraHeader[1])
 			}
@@ -540,6 +547,7 @@ func TestConsent_NavErrorParseFailureFallback(t *testing.T) {
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 
@@ -572,6 +580,7 @@ func TestConsent_InterstitialEscapesTargetURL(t *testing.T) {
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	attachTestConsentCookie(req)
 	rr := httptest.NewRecorder()
 	Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{})(rr, req)
 
@@ -607,9 +616,17 @@ func TestConsent_InterstitialEscapesTargetURL(t *testing.T) {
 	}
 }
 
+const testConsentNonce = "0123456789abcdef0123456789abcdef"
+
+func attachTestConsentCookie(req *http.Request) {
+	name, _ := consentCookieConfig(testBaseURL)
+	req.AddCookie(&http.Cookie{Name: name, Value: testConsentNonce})
+}
+
 func mintConsentToken(t *testing.T, tm *token.Manager, redirectURI, state string) string {
 	t.Helper()
 	consent := sealedConsent{
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		ClientName:    "Friendly App",
 		RedirectURI:   redirectURI,
@@ -666,16 +683,319 @@ func foreignAudienceConsentToken(t *testing.T, tm *token.Manager) string {
 func expiredConsentToken(t *testing.T, tm *token.Manager) string {
 	t.Helper()
 	consent := sealedConsent{
-		ClientID:    uuid.New().String(),
-		RedirectURI: "https://app.example.com/cb",
-		Resource:    testBaseURL + "/mcp",
-		Typ:         token.PurposeConsent,
-		Audience:    testBaseURL,
-		ExpiresAt:   time.Now().Add(-1 * time.Minute),
+		BrowserNonce: hashConsentNonce(testConsentNonce),
+		ClientID:     uuid.New().String(),
+		RedirectURI:  "https://app.example.com/cb",
+		Resource:     testBaseURL + "/mcp",
+		Typ:          token.PurposeConsent,
+		Audience:     testBaseURL,
+		ExpiresAt:    time.Now().Add(-1 * time.Minute),
 	}
 	tok, err := tm.SealJSON(consent, token.PurposeConsent)
 	if err != nil {
 		t.Fatalf("SealJSON: %v", err)
 	}
 	return tok
+}
+
+// TestAuthorize_RenderConsent_SetsBrowserBindingCookie pins the
+// browser-binding cookie emitted by GET /authorize on the consent fork:
+// __Host-mcp_consent (Secure) on HTTPS, mcp_consent (non-Secure) on
+// HTTP loopback dev, HttpOnly + SameSite=Strict + Path=/, sealed as a
+// SHA-256 digest in sealedConsent.BrowserNonce, and reused across
+// parallel tabs in the same browser.
+func TestAuthorize_RenderConsent_SetsBrowserBindingCookie(t *testing.T) {
+	tm := newTestTokenManager(t)
+	encClientID, _ := registerClientNamed(t, tm, []string{"https://app.example.com/callback"}, "App")
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {encClientID},
+		"redirect_uri":          {"https://app.example.com/callback"},
+		"code_challenge":        {pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+		"code_challenge_method": {"S256"},
+		"state":                 {"s"},
+	}
+
+	t.Run("https_sets_host_prefixed_secure_cookie", func(t *testing.T) {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+q.Encode(), nil)
+		rr := httptest.NewRecorder()
+		authorizeConsentEnabled(tm)(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rr.Code)
+		}
+		cookies := rr.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("got %d Set-Cookie headers, want 1", len(cookies))
+		}
+		c := cookies[0]
+		if c.Name != ConsentCookieNameHTTPS {
+			t.Errorf("cookie Name = %q, want %q", c.Name, ConsentCookieNameHTTPS)
+		}
+		if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" {
+			t.Errorf("cookie attrs = Secure:%v HttpOnly:%v SameSite:%v Path:%q Domain:%q", c.Secure, c.HttpOnly, c.SameSite, c.Path, c.Domain)
+		}
+		if c.MaxAge != int(consentTTL.Seconds()) {
+			t.Errorf("cookie MaxAge = %d, want %d", c.MaxAge, int(consentTTL.Seconds()))
+		}
+		if !validConsentNonce(c.Value) {
+			t.Errorf("cookie Value %q is not a 32-char lowercase hex nonce", c.Value)
+		}
+
+		tok := extractConsentToken(t, rr.Body.String())
+		var sc sealedConsent
+		if err := tm.OpenJSON(tok, &sc, token.PurposeConsent); err != nil {
+			t.Fatalf("OpenJSON: %v", err)
+		}
+		if sc.BrowserNonce == "" || sc.BrowserNonce == c.Value {
+			t.Errorf("BrowserNonce = %q, want non-empty hash distinct from raw cookie", sc.BrowserNonce)
+		}
+		if sc.BrowserNonce != hashConsentNonce(c.Value) {
+			t.Errorf("BrowserNonce mismatch with hashConsentNonce(cookie)")
+		}
+
+		// Parallel-tab reuse: a second GET /authorize carrying the same
+		// valid cookie keeps the nonce so tab 1 stays submittable.
+		req2 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+q.Encode(), nil)
+		req2.AddCookie(c)
+		rr2 := httptest.NewRecorder()
+		authorizeConsentEnabled(tm)(rr2, req2)
+		cookies2 := rr2.Result().Cookies()
+		if len(cookies2) != 1 || cookies2[0].Value != c.Value {
+			t.Errorf("parallel tab rotated cookie: got %v, want %q", cookies2, c.Value)
+		}
+
+		// Malformed existing cookie must be replaced, not reused.
+		req3 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+q.Encode(), nil)
+		req3.AddCookie(&http.Cookie{Name: ConsentCookieNameHTTPS, Value: "not-a-valid-hex-nonce"})
+		rr3 := httptest.NewRecorder()
+		authorizeConsentEnabled(tm)(rr3, req3)
+		cookies3 := rr3.Result().Cookies()
+		if len(cookies3) != 1 || !validConsentNonce(cookies3[0].Value) {
+			t.Errorf("malformed cookie not replaced: got %v", cookies3)
+		}
+	})
+
+	t.Run("http_dev_uses_unprefixed_non_secure_cookie", func(t *testing.T) {
+		const httpBase = "http://localhost:8080"
+		sc := sealedClient{
+			ID:           uuid.NewString(),
+			RedirectURIs: []string{"https://app.example.com/callback"},
+			ClientName:   "Dev App",
+			Typ:          token.PurposeClient,
+			Audience:     httpBase,
+			ExpiresAt:    time.Now().Add(time.Hour),
+		}
+		cid, err := tm.SealJSON(sc, token.PurposeClient)
+		if err != nil {
+			t.Fatalf("SealJSON: %v", err)
+		}
+		devQ := url.Values{
+			"response_type":         {"code"},
+			"client_id":             {cid},
+			"redirect_uri":          {"https://app.example.com/callback"},
+			"code_challenge":        {pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+			"code_challenge_method": {"S256"},
+			"state":                 {"s"},
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+devQ.Encode(), nil)
+		rr := httptest.NewRecorder()
+		Authorize(tm, zap.NewNop(), httpBase, testOAuth2Config(), AuthorizeConfig{
+			PKCERequired:      true,
+			RenderConsentPage: true,
+		})(rr, req)
+		cookies := rr.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("got %d cookies, want 1", len(cookies))
+		}
+		if cookies[0].Name != ConsentCookieNameHTTP || cookies[0].Secure {
+			t.Errorf("HTTP dev cookie = %q Secure=%v, want %q Secure=false", cookies[0].Name, cookies[0].Secure, ConsentCookieNameHTTP)
+		}
+	})
+}
+
+// TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits pins the CSRF
+// defenses on POST /consent across multiple attack shapes: pre-fetched
+// consent_token with no cookie or another browser's cookie, unbound
+// legacy token, cross-site/same-site/none/repeated Sec-Fetch-Site,
+// mismatched/null/scheme-downgraded/repeated Origin. Verified rejections
+// MUST NOT consume the token's JTI in the replay store.
+func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
+	tm := newTestTokenManager(t)
+	store := replay.NewMemoryStore()
+	defer store.Close()
+
+	// Mint a real consent token via GET /authorize so we test the exact
+	// pre-fetch attack shape.
+	encClientID, _ := registerClientNamed(t, tm, []string{"https://app.example.com/callback"}, "Attacker App")
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {encClientID},
+		"redirect_uri":          {"https://app.example.com/callback"},
+		"code_challenge":        {pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+		"code_challenge_method": {"S256"},
+		"state":                 {"attacker-state"},
+	}
+	getReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/authorize?"+q.Encode(), nil)
+	getRR := httptest.NewRecorder()
+	authorizeConsentEnabled(tm)(getRR, getReq)
+	if getRR.Code != http.StatusOK {
+		t.Fatalf("GET /authorize = %d", getRR.Code)
+	}
+	attackerToken := extractConsentToken(t, getRR.Body.String())
+	attackerCookie := getRR.Result().Cookies()[0]
+
+	unboundToken, err := tm.SealJSON(sealedConsent{
+		JTI:           uuid.NewString(),
+		ClientID:      uuid.NewString(),
+		RedirectURI:   "https://app.example.com/callback",
+		OriginalState: "s",
+		Typ:           token.PurposeConsent,
+		Audience:      testBaseURL,
+		ExpiresAt:     time.Now().Add(consentTTL),
+	}, token.PurposeConsent)
+	if err != nil {
+		t.Fatalf("SealJSON unbound: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		token     string
+		cookies   []*http.Cookie
+		headers   map[string][]string
+		wantCode  string
+		wantAllow bool
+	}{
+		{
+			name:     "prefetched_token_without_cookie",
+			token:    attackerToken,
+			wantCode: codeConsentCookieInvalid,
+		},
+		{
+			name:     "prefetched_token_with_victim_cookie",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{{Name: ConsentCookieNameHTTPS, Value: "fedcba9876543210fedcba9876543210"}},
+			wantCode: codeConsentCookieInvalid,
+		},
+		{
+			name:     "prefetched_token_with_malformed_cookie",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{{Name: ConsentCookieNameHTTPS, Value: "short"}},
+			wantCode: codeConsentCookieInvalid,
+		},
+		{
+			name:     "unbound_legacy_token_fails_closed",
+			token:    unboundToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			wantCode: codeConsentCookieInvalid,
+		},
+		{
+			name:     "sec_fetch_site_cross_site",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"cross-site"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "sec_fetch_site_same_site_subdomain",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-site"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "sec_fetch_site_none",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"none"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "sec_fetch_site_repeated",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Sec-Fetch-Site": {"same-origin", "cross-site"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_cross_origin",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Origin": {"https://evil.example.com"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_null_sandboxed_iframe",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Origin": {"null"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_http_scheme_downgrade",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Origin": {strings.Replace(testBaseURL, "https://", "http://", 1)}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_with_path",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Origin": {testBaseURL + "/authorize"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:     "origin_repeated",
+			token:    attackerToken,
+			cookies:  []*http.Cookie{attackerCookie},
+			headers:  map[string][]string{"Origin": {testBaseURL, "https://evil.example.com"}},
+			wantCode: codeConsentOriginMismatch,
+		},
+		{
+			name:      "same_origin_with_default_port_and_matching_cookie",
+			token:     attackerToken,
+			cookies:   []*http.Cookie{{Name: ConsentCookieNameHTTPS, Value: "not-valid"}, attackerCookie},
+			headers:   map[string][]string{"Sec-Fetch-Site": {"same-origin"}, "Origin": {testBaseURL + ":443"}},
+			wantAllow: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := testutil.ToFloat64(metrics.AccessDenied.WithLabelValues("consent_csrf"))
+			form := url.Values{"consent_token": {tc.token}, "action": {"approve"}}
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			for _, c := range tc.cookies {
+				req.AddCookie(c)
+			}
+			for k, vals := range tc.headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
+			}
+			rr := httptest.NewRecorder()
+			Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})(rr, req)
+
+			if tc.wantAllow {
+				if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `http-equiv="refresh"`) {
+					t.Fatalf("legit submit: want 200 interstitial, got %d: %s", rr.Code, rr.Body.String())
+				}
+				return
+			}
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403: %s", rr.Code, rr.Body.String())
+			}
+			var oe OAuthError
+			if err := json.NewDecoder(rr.Body).Decode(&oe); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if oe.Error != "invalid_request" || oe.ErrorCode != tc.wantCode {
+				t.Errorf("got error=%q code=%q, want invalid_request / %q", oe.Error, oe.ErrorCode, tc.wantCode)
+			}
+			if got := testutil.ToFloat64(metrics.AccessDenied.WithLabelValues("consent_csrf")) - before; got != 1 {
+				t.Errorf("AccessDenied{consent_csrf} delta = %v, want 1", got)
+			}
+		})
+	}
 }
