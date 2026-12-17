@@ -105,10 +105,9 @@ func consentCookieMatches(r *http.Request, cookieName, expectedHash string) (boo
 	return false, "cookie_mismatch"
 }
 
-// consentOriginAllowed rejects cross-origin browser submissions based
-// on Fetch Metadata and Origin headers. When both headers are absent
-// (non-browser callers or pre-Fetch-Metadata browsers), the mandatory
-// browser-binding cookie check below still enforces same-browser origin.
+// consentOriginAllowed rejects cross-origin browser submissions via Fetch
+// Metadata and Origin; Origin: null is allowed only with Sec-Fetch-Site:
+// same-origin (covers effective no-referrer from extensions or HTML rewrites).
 func consentOriginAllowed(r *http.Request, baseURL string) (bool, string) {
 	sfs := r.Header.Values("Sec-Fetch-Site")
 	if len(sfs) > 1 {
@@ -121,8 +120,16 @@ func consentOriginAllowed(r *http.Request, baseURL string) (bool, string) {
 	if len(origins) > 1 {
 		return false, "origin_repeated"
 	}
-	if len(origins) == 1 && !equalOrigin(origins[0], baseURL) {
-		return false, "origin_mismatch"
+	if len(origins) == 1 {
+		if origins[0] == "null" {
+			if len(sfs) == 1 && sfs[0] == "same-origin" {
+				return true, ""
+			}
+			return false, "origin_mismatch"
+		}
+		if !equalOrigin(origins[0], baseURL) {
+			return false, "origin_mismatch"
+		}
 	}
 	return true, ""
 }
@@ -180,7 +187,7 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
+  <meta name="referrer" content="same-origin">
   <title>Authorize MCP client</title>
   <style>` + consentPageStyle + `</style>
 </head>
@@ -403,8 +410,12 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 	// stays none so the consent UI cannot be framed by an attacker
 	// origin. form-action is 'self'-only — the POST is answered by
 	// the same-origin interstitial, see consentPageCSP.
+	// Match the template's same-origin referrer meta so Chrome/Safari send a
+	// real Origin on POST /consent; the POST interstitial restores no-referrer.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	if err := renderHTMLPage(w, "consent", http.StatusOK, consentPageCSP, consentTmpl, data); err != nil {
 		w.Header().Del("Set-Cookie")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		logger.Error("consent_template_execute_failed", zap.Error(err))
 		consentNavError(w, r, logger, consent, "server_error", "internal error", baseURL)
 	}
@@ -517,7 +528,11 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 		// the token or touching the replay store.
 		if ok, reason := consentOriginAllowed(r, baseURL); !ok {
 			metrics.AccessDenied.WithLabelValues("consent_csrf").Inc()
-			logger.Warn("consent_csrf_rejected", zap.String("reason", reason))
+			logger.Warn("consent_csrf_rejected",
+				zap.String("reason", reason),
+				zap.String("sec_fetch_site", sanitizeErrorDescription(strings.Join(r.Header.Values("Sec-Fetch-Site"), ", "))),
+				zap.String("origin", sanitizeErrorDescription(strings.Join(r.Header.Values("Origin"), ", "))),
+			)
 			writeOAuthError(w, r, http.StatusForbidden, "invalid_request", "cross-origin consent submission is not allowed", codeConsentOriginMismatch)
 			return
 		}

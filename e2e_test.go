@@ -1204,6 +1204,12 @@ func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
 	if err != nil || authzResp.StatusCode != http.StatusOK {
 		t.Fatalf("attacker GET /authorize: status=%d err=%v", authzResp.StatusCode, err)
 	}
+	if got := authzResp.Header.Get("Referrer-Policy"); got != "same-origin" {
+		t.Errorf("consent GET /authorize Referrer-Policy = %q, want same-origin", got)
+	}
+	if !strings.Contains(string(attackerPage), `<meta name="referrer" content="same-origin">`) {
+		t.Errorf("consent page HTML missing <meta name=\"referrer\" content=\"same-origin\">")
+	}
 	prefetchedToken := extractE2EConsentToken(t, string(attackerPage))
 
 	// Victim with a separate browser (no consent cookie, then with their own cookie).
@@ -1218,6 +1224,7 @@ func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
 		{"victim_no_cookie_cross_site_headers", false, "https://evil.example", "cross-site", "consent_origin_mismatch"},
 		{"victim_no_cookie_no_headers", false, "", "", "consent_cookie_invalid"},
 		{"victim_own_cookie_wrong_token", true, "", "", "consent_cookie_invalid"},
+		{"victim_own_cookie_wrong_token_origin_null_same_origin", true, "null", "same-origin", "consent_cookie_invalid"},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			if step.primeSelf {
@@ -1262,6 +1269,52 @@ func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
 			}
 		})
 	}
+
+	// Legitimate browser submission when the document's effective referrer
+	// policy becomes no-referrer (e.g. privacy extension or HTML-rewriting
+	// proxy, causing Origin: null alongside Sec-Fetch-Site: same-origin)
+	// must succeed and the interstitial must restore Referrer-Policy: no-referrer.
+	t.Run("legit_browser_origin_null_same_origin_succeeds", func(t *testing.T) {
+		legit := newBrowser()
+		getReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxyServer.URL+"/authorize?"+params.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		getResp, err := legit.Do(getReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := io.ReadAll(getResp.Body)
+		_ = getResp.Body.Close()
+		if err != nil || getResp.StatusCode != http.StatusOK {
+			t.Fatalf("legit GET /authorize: status=%d err=%v", getResp.StatusCode, err)
+		}
+		tok := extractE2EConsentToken(t, string(page))
+
+		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+		postReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/consent", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postReq.Header.Set("Origin", "null")
+		postReq.Header.Set("Sec-Fetch-Site", "same-origin")
+		postResp, err := legit.Do(postReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(postResp.Body)
+		_ = postResp.Body.Close()
+		if postResp.StatusCode != http.StatusOK || !strings.Contains(string(body), `http-equiv="refresh"`) {
+			t.Fatalf("legit Origin:null same-origin submit: status=%d body=%s", postResp.StatusCode, body)
+		}
+		if got := postResp.Header.Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("interstitial Referrer-Policy = %q, want no-referrer", got)
+		}
+		if !strings.Contains(string(body), `<meta name="referrer" content="no-referrer">`) {
+			t.Errorf("interstitial HTML missing <meta name=\"referrer\" content=\"no-referrer\">")
+		}
+	})
 }
 
 // extractE2EConsentToken pulls the sealed consent token out of the
