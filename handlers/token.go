@@ -182,7 +182,7 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 
 		switch grantType {
 		case "authorization_code":
-			handleAuthorizationCode(w, r, tm, logger, audience, replayStore, cfg)
+			handleAuthorizationCode(w, r, tm, logger, audience, revokeBefore, replayStore, cfg)
 		case "refresh_token":
 			handleRefreshToken(w, r, tm, logger, audience, revokeBefore, replayStore, cfg)
 		default:
@@ -191,7 +191,7 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 	}
 }
 
-func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.Manager, logger *zap.Logger, audience string, replayStore replay.Store, cfg TokenConfig) {
+func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.Manager, logger *zap.Logger, audience string, revokeBefore time.Time, replayStore replay.Store, cfg TokenConfig) {
 	codeStr := r.FormValue("code")
 	redirectURI := r.FormValue("redirect_uri")
 	clientIDStr := r.FormValue("client_id")
@@ -227,6 +227,21 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 	if time.Now().After(code.ExpiresAt) {
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "authorization code expired")
 		return
+	}
+
+	if !revokeBefore.IsZero() {
+		issuedAt := code.IssuedAt
+		if issuedAt.IsZero() {
+			issuedAt = code.ExpiresAt.Add(-codeTTL)
+		}
+		if issuedAt.Before(revokeBefore) {
+			logger.Debug("authorization_code_revoked_iat_cutoff",
+				zap.Time("issued_at", issuedAt),
+				zap.Time("revoke_before", revokeBefore),
+			)
+			writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "authorization code expired")
+			return
+		}
 	}
 
 	client := openAndValidateClient(w, r, tm, logger, clientIDStr, audience, cfg)

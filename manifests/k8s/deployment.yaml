@@ -26,6 +26,7 @@ spec:
         prometheus.io/port: "9090"
         prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
       # Must EXCEED SHUTDOWN_TIMEOUT so the proxy's shutdown envelope
       # (srv.Shutdown up to SHUTDOWN_TIMEOUT, +5s inFlight grace, +Redis
       # close) completes before kubelet sends SIGKILL. With

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,9 @@ const (
 	// entry holds up to 5 KiB of document strings plus the key, about 6 MB
 	// at cap.
 	cimdCacheMaxEntries = 1000
+	// cimdCacheMaxPerHost caps cached entries per exact hostname (wildcard
+	// subdomains are distinct hostnames; restrict via CIMD_ALLOWED_HOSTS).
+	cimdCacheMaxPerHost = 64
 	cimdCacheDefaultTTL = 5 * time.Minute
 	// Clamp on a fresh lifetime: a hostile max-age cannot pin a document
 	// past a day. Opting out (no-store, max-age=0, stale) refetches from
@@ -37,6 +41,7 @@ const (
 
 type cimdCacheEntry struct {
 	key     string
+	host    string
 	client  *sealedClient
 	expires time.Time
 }
@@ -49,6 +54,7 @@ type cimdCacheEntry struct {
 type cimdCache struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
+	byHost  map[string]int
 	// Front is the most recently used entry.
 	order *list.List
 	now   func() time.Time
@@ -58,7 +64,12 @@ func newCIMDCache(now func() time.Time) *cimdCache {
 	if now == nil {
 		now = time.Now
 	}
-	return &cimdCache{entries: make(map[string]*list.Element), order: list.New(), now: now}
+	return &cimdCache{
+		entries: make(map[string]*list.Element),
+		byHost:  make(map[string]int),
+		order:   list.New(),
+		now:     now,
+	}
 }
 
 // get returns the cached client; an expired entry is dropped and reported
@@ -80,18 +91,52 @@ func (c *cimdCache) get(key string) (*sealedClient, cimdCacheResult) {
 	return &cp, cimdCacheHit
 }
 
-// put stores or replaces key at the front and evicts the least recently
-// used entries over capacity.
+func cimdCacheHost(key string) string {
+	u, err := url.Parse(key)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// put stores or replaces key at the front and evicts per-host overflow
+// before global least-recently-used entries.
 func (c *cimdCache) put(key string, client *sealedClient, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cp := *client
-	e := &cimdCacheEntry{key: key, client: &cp, expires: c.now().Add(ttl)}
+	host := cimdCacheHost(key)
+	e := &cimdCacheEntry{key: key, host: host, client: &cp, expires: c.now().Add(ttl)}
 	if el, ok := c.entries[key]; ok {
+		old := el.Value.(*cimdCacheEntry)
+		if old.host != host {
+			c.decHost(old.host)
+			if host != "" {
+				c.byHost[host]++
+			}
+		}
 		el.Value = e
 		c.order.MoveToFront(el)
 	} else {
 		c.entries[key] = c.order.PushFront(e)
+		if host != "" {
+			c.byHost[host]++
+		}
+	}
+	if host != "" {
+		for c.byHost[host] > cimdCacheMaxPerHost {
+			evicted := false
+			for el := c.order.Back(); el != nil; el = el.Prev() {
+				if el.Value.(*cimdCacheEntry).host == host {
+					c.remove(el)
+					evicted = true
+					break
+				}
+			}
+			if !evicted {
+				break
+			}
+		}
 	}
 	for c.order.Len() > cimdCacheMaxEntries {
 		c.remove(c.order.Back())
@@ -99,9 +144,22 @@ func (c *cimdCache) put(key string, client *sealedClient, ttl time.Duration) {
 	metrics.CIMDCacheEntries.Set(float64(c.order.Len()))
 }
 
+func (c *cimdCache) decHost(host string) {
+	if host == "" {
+		return
+	}
+	if c.byHost[host] <= 1 {
+		delete(c.byHost, host)
+	} else {
+		c.byHost[host]--
+	}
+}
+
 // remove runs under c.mu.
 func (c *cimdCache) remove(el *list.Element) {
-	delete(c.entries, el.Value.(*cimdCacheEntry).key)
+	e := el.Value.(*cimdCacheEntry)
+	delete(c.entries, e.key)
+	c.decHost(e.host)
 	c.order.Remove(el)
 	metrics.CIMDCacheEntries.Set(float64(c.order.Len()))
 }

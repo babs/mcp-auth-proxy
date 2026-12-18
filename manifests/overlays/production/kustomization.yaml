@@ -9,7 +9,7 @@ resources:
 
 images:
   - name: ghcr.io/babs/mcp-auth-proxy
-    newTag: 1.0.0
+    newTag: 2.5.3
 
 configMapGenerator:
   - name: mcp-auth-proxy-config
@@ -20,6 +20,8 @@ configMapGenerator:
       - "OIDC_CLIENT_ID=mcp-auth-proxy"
       - "PROXY_BASE_URL=https://mcp.example.com"
       - "UPSTREAM_MCP_URL=http://mcp-server.mcp.svc.cluster.local:8080/mcp"
+      # Replace with TLS (rediss://) and move authenticated REDIS_URL (with password)
+      # into the external Secret rather than a ConfigMap.
       - "REDIS_URL=redis://redis:6379/0"
       - "REDIS_REQUIRED=true"
       - "REDIS_KEY_PREFIX=mcp-auth-proxy:"

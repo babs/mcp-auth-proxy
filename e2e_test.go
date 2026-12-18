@@ -1369,12 +1369,13 @@ func TestE2E_CIMDClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientID = "https://localhost:" + port + "/client.json"
+	clientID = "https://cimd.test.invalid:" + port + "/client.json"
 	pool := x509.NewCertPool()
 	pool.AddCert(doc.Certificate())
 	cimd := handlers.NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, config.CIMDHostAllowlist{}, handlers.CIMDResolverOptions{
 		DialGuardOverride:       func(netip.Addr) error { return nil },
 		TLSClientConfigOverride: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: "example.com"},
+		ResolveHostOverride:     "127.0.0.1",
 	})
 
 	oidcMock := newMockOIDCProvider(t)
@@ -1437,7 +1438,7 @@ func TestE2E_CIMDClient(t *testing.T) {
 	status, _, page := do(t, http.MethodGet, proxyServer.URL+"/authorize?"+params.Encode(), nil)
 	// The page names the document's client_name and the metadata host, the
 	// user's cue that this client is published at a URL.
-	if status != http.StatusOK || !strings.Contains(page, "<strong><bdi>CIMD e2e app</bdi></strong> (<code>localhost:"+port+"</code>) is requesting") {
+	if status != http.StatusOK || !strings.Contains(page, "<strong><bdi>CIMD e2e app</bdi></strong> (<code>cimd.test.invalid:"+port+"</code>) is requesting") {
 		t.Fatalf("GET /authorize = %d, want the consent page naming the document's client_name and host:\n%s", status, page)
 	}
 

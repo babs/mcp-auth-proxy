@@ -2,13 +2,17 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/babs/mcp-auth-proxy/metrics"
@@ -18,10 +22,11 @@ import (
 
 const (
 	maxRedirects = 10
-	// Cap proxied request bodies to 16 MiB. Anything larger is almost
-	// certainly an abuse pattern — MCP JSON-RPC payloads are small, and
-	// the redirect-following transport buffers the whole body in memory.
+	// Cap proxied request bodies to 16 MiB at the handler boundary.
 	maxProxiedBodyBytes = 16 * 1024 * 1024
+	// Cap in-memory tee buffering for 307/308 redirect replay so concurrent
+	// multi-megabyte POSTs cannot OOM the pod on the common no-redirect path.
+	maxRedirectReplayBodyBytes = 256 * 1024
 	// Fail fast when an upstream stops sending headers. Stream bodies
 	// (SSE) are unaffected because this timeout only covers the headers
 	// phase of the response.
@@ -137,22 +142,201 @@ func applyUpstreamAuthorization(req *http.Request, forwardIdPToken bool, static 
 	return false
 }
 
+// replayBodyTee wraps an unknown-length first-hop body so bytes stream straight
+// to upstream while recording at most limit bytes under mu for 307/308 replay.
+// Close detaches hop 1 without closing src so a fast 307 can still drain and
+// replay; discardAndClose closes src without taking mu (src.Close may still
+// serialize with a blocked src.Read on net/http server bodies).
+type replayBodyTee struct {
+	mu         sync.Mutex
+	src        io.ReadCloser
+	buf        bytes.Buffer
+	limit      int
+	overflowed bool
+	eof        bool
+	hopClosed  atomic.Bool
+	discarded  atomic.Bool
+	closeOnce  sync.Once
+}
+
+func (r *replayBodyTee) Read(p []byte) (int, error) {
+	if r.hopClosed.Load() || r.discarded.Load() {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hopClosed.Load() || r.discarded.Load() {
+		if r.discarded.Load() {
+			r.buf = bytes.Buffer{}
+		}
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n, err := r.src.Read(p)
+	if r.discarded.Load() {
+		r.buf = bytes.Buffer{}
+		return n, err
+	}
+	if n > 0 && !r.overflowed {
+		if n <= r.limit-r.buf.Len() {
+			_, _ = r.buf.Write(p[:n])
+		} else {
+			r.buf = bytes.Buffer{}
+			r.overflowed = true
+		}
+	}
+	if errors.Is(err, io.EOF) {
+		r.eof = true
+	}
+	return n, err
+}
+
+func (r *replayBodyTee) Close() error {
+	r.hopClosed.Store(true)
+	return nil
+}
+
+func (r *replayBodyTee) discardAndClose() {
+	r.hopClosed.Store(true)
+	r.discarded.Store(true)
+	r.closeOnce.Do(func() {
+		_ = r.src.Close()
+	})
+	if r.mu.TryLock() {
+		r.buf = bytes.Buffer{}
+		r.mu.Unlock()
+	}
+}
+
+func (r *replayBodyTee) snapshot() ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.eof && !r.overflowed {
+		rem := int64(r.limit - r.buf.Len() + 1)
+		data, err := io.ReadAll(io.LimitReader(r.src, rem))
+		if err != nil {
+			return nil, fmt.Errorf("proxy: read request body for replay: %w", err)
+		}
+		if len(data) > r.limit-r.buf.Len() {
+			r.buf = bytes.Buffer{}
+			r.overflowed = true
+		} else {
+			_, _ = r.buf.Write(data)
+			r.eof = true
+		}
+	}
+	if r.overflowed {
+		return nil, fmt.Errorf("proxy: request body exceeds %d bytes; cannot follow redirect", r.limit)
+	}
+	out := bytes.Clone(r.buf.Bytes())
+	if out == nil {
+		out = []byte{}
+	}
+	r.buf = bytes.Buffer{}
+	return out, nil
+}
+
+type joinedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// ValidProxiedPath rejects dot-segments (including Tomcat/Jetty ';' matrix
+// parameter forms like ..;), backslashes, leading double slashes,
+// percent-encoded path separators/dots, and any path escaping mountPath.
+func ValidProxiedPath(u *url.URL, mountPath string) bool {
+	if u == nil || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.ContainsRune(u.Path, '\\') {
+		return false
+	}
+	if raw := u.RawPath; raw != "" {
+		if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+			return false
+		}
+		low := strings.ToLower(raw)
+		if strings.Contains(low, "%2f") || strings.Contains(low, "%5c") || strings.ContainsRune(raw, '\\') {
+			return false
+		}
+		for seg := range strings.SplitSeq(low, "/") {
+			before, _, _ := strings.Cut(seg, ";")
+			if before == "." || before == ".." || before == "%2e" || before == "%2e%2e" || before == ".%2e" || before == "%2e." {
+				return false
+			}
+		}
+	}
+	for seg := range strings.SplitSeq(u.Path, "/") {
+		before, _, _ := strings.Cut(seg, ";")
+		if before == "." || before == ".." {
+			return false
+		}
+	}
+	mountPath = strings.TrimRight(mountPath, "/")
+	if mountPath != "" && mountPath != "/" {
+		clean := path.Clean(u.Path)
+		if clean != mountPath && !strings.HasPrefix(clean, mountPath+"/") {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *redirectFollowingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// H10: first hop streams the body straight through to the upstream.
-	// A bounded copy is tee'd into buf so a subsequent 307/308 can replay
-	// it without re-reading req.Body (which the base transport has since
-	// drained). For the common no-redirect path this avoids any up-front
-	// io.ReadAll and keeps baseline memory proportional to what the
-	// upstream actually consumes.
+	// Shallow-copy so we never mutate the caller's Request struct and so
+	// finishNoRedirect can detach resp.Request.Body without racing writeLoop.
+	r0 := *req
+	req = &r0
+
+	// Known-length bodies within maxRedirectReplayBodyBytes are buffered once so
+	// fast 307/308 + Connection: close replies always replay cleanly; unknown-length
+	// bodies stream through replayBodyTee without up-front buffering.
 	var (
-		buf       *bytes.Buffer
-		teeSrc    io.Reader
-		bodyBytes []byte
+		tee                   *replayBodyTee
+		bodyBytes             []byte
+		bodyTooLargeForReplay bool
+		replacedBody          bool
 	)
 	if req.Body != nil && req.Body != http.NoBody {
-		buf = &bytes.Buffer{}
-		teeSrc = io.TeeReader(req.Body, buf)
-		req.Body = io.NopCloser(teeSrc)
+		switch {
+		case req.ContentLength > maxRedirectReplayBodyBytes:
+			bodyTooLargeForReplay = true
+		case req.ContentLength > 0:
+			origBody := req.Body
+			prefix, err := io.ReadAll(io.LimitReader(origBody, maxRedirectReplayBodyBytes+1))
+			if err != nil {
+				_ = origBody.Close()
+				return nil, fmt.Errorf("proxy: read request body: %w", err)
+			}
+			if len(prefix) > maxRedirectReplayBodyBytes {
+				req.Body = &joinedReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(prefix), origBody),
+					Closer: origBody,
+				}
+				req.ContentLength = -1
+				bodyTooLargeForReplay = true
+				replacedBody = true
+			} else {
+				_ = origBody.Close()
+				bodyBytes = prefix
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				req.ContentLength = int64(len(bodyBytes))
+				replacedBody = true
+			}
+		default:
+			tee = &replayBodyTee{src: req.Body, limit: maxRedirectReplayBodyBytes}
+			req.Body = tee
+			replacedBody = true
+		}
+	}
+
+	finishNoRedirect := func(resp *http.Response) *http.Response {
+		if tee != nil {
+			tee.discardAndClose()
+			tee = nil
+		}
+		if replacedBody && resp != nil && resp.Request != nil {
+			rc := *resp.Request
+			rc.Body = http.NoBody
+			resp.Request = &rc
+		}
+		return resp
 	}
 
 	var lastResp *http.Response
@@ -162,36 +346,42 @@ func (t *redirectFollowingTransport) RoundTrip(req *http.Request) (*http.Respons
 		// per remaining hop. The first hop is covered by the base
 		// transport's own ctx check; this guard catches subsequent ones.
 		if err := req.Context().Err(); err != nil {
+			if tee != nil {
+				tee.discardAndClose()
+			}
 			return nil, err
 		}
 		resp, err := t.base.RoundTrip(req)
 		if err != nil {
+			if tee != nil {
+				tee.discardAndClose()
+			}
 			return nil, err
 		}
 
 		if resp.StatusCode != http.StatusTemporaryRedirect && resp.StatusCode != http.StatusPermanentRedirect {
-			return resp, nil
+			return finishNoRedirect(resp), nil
 		}
 
 		loc := resp.Header.Get("Location")
 		if loc == "" {
-			return resp, nil
+			return finishNoRedirect(resp), nil
 		}
 
 		nextURL, err := req.URL.Parse(loc)
 		if err != nil {
-			return resp, nil
+			return finishNoRedirect(resp), nil
 		}
 
 		// Security: only follow redirects to the same host (M8 normalized).
 		if !sameHost(nextURL, req.URL) {
-			return resp, nil
+			return finishNoRedirect(resp), nil
 		}
 
 		// Security: reject scheme changes on redirect (H1). An https→http
 		// downgrade would replay identity headers over cleartext.
 		if nextURL.Scheme != req.URL.Scheme {
-			return resp, nil
+			return finishNoRedirect(resp), nil
 		}
 
 		// On the last hop, drop the upstream redirect response and
@@ -200,31 +390,31 @@ func (t *redirectFollowingTransport) RoundTrip(req *http.Request) (*http.Respons
 		// into an upstream redirect loop, which is worse than admitting
 		// the upstream is misbehaving.
 		if i == maxRedirects-1 {
+			if tee != nil {
+				tee.discardAndClose()
+			}
 			_ = resp.Body.Close()
 			lastResp = resp
 			break
 		}
 
-		// First 307/308: materialize the body for replay. H10 defers this
-		// allocation until we actually need it; the common no-redirect
-		// path never hits this branch. Drain any bytes the upstream
-		// didn't consume so the buffer has the full request body.
-		if bodyBytes == nil && buf != nil {
-			if teeSrc != nil {
-				if _, err := io.Copy(io.Discard, teeSrc); err != nil {
-					_ = resp.Body.Close()
-					return nil, fmt.Errorf("proxy: read request body for replay: %w", err)
-				}
+		// First 307/308: materialize the tee'd body if within the replay cap.
+		if bodyTooLargeForReplay {
+			if tee != nil {
+				tee.discardAndClose()
 			}
-			// Defensive: MaxBytesReader at the http.Handler boundary already
-			// caps incoming bodies at maxProxiedBodyBytes, so this branch
-			// should be unreachable. Keep as belt-and-braces against future
-			// wiring changes that bypass the handler-level cap.
-			if buf.Len() > maxProxiedBodyBytes {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("proxy: request body exceeds %d bytes; cannot follow redirect", maxRedirectReplayBodyBytes)
+		}
+		if bodyBytes == nil && tee != nil {
+			var err error
+			bodyBytes, err = tee.snapshot()
+			tee.discardAndClose()
+			tee = nil
+			if err != nil {
 				_ = resp.Body.Close()
-				return nil, fmt.Errorf("proxy: request body exceeds %d bytes; cannot follow redirect", maxProxiedBodyBytes)
+				return nil, err
 			}
-			bodyBytes = buf.Bytes()
 		}
 
 		_ = resp.Body.Close()
@@ -238,8 +428,14 @@ func (t *redirectFollowingTransport) RoundTrip(req *http.Request) (*http.Respons
 		// sanitizeRequestHeaders just stripped Authorization: re-apply.
 		applyUpstreamAuthorization(req, t.forwardIdPToken, t.upstreamAuthorization)
 		if bodyBytes != nil {
-			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			req.ContentLength = int64(len(bodyBytes))
+			if len(bodyBytes) == 0 {
+				req.Body = http.NoBody
+				req.ContentLength = 0
+			} else {
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				req.ContentLength = int64(len(bodyBytes))
+			}
+			req.TransferEncoding = nil
 		}
 	}
 
@@ -448,7 +644,14 @@ func Handler(upstreamURL string, logger *zap.Logger, cfg Config) (http.Handler, 
 	// GET/SSE requests pass through untouched. Prevents an authenticated
 	// client from forcing the redirect-follow transport to buffer an
 	// unbounded amount of memory during body replay.
+	mountPath := strings.TrimRight(target.Path, "/")
 	capped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ValidProxiedPath(r.URL, mountPath) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"invalid request path"}`))
+			return
+		}
 		if r.Body != nil && r.Body != http.NoBody {
 			r.Body = http.MaxBytesReader(w, r.Body, maxProxiedBodyBytes)
 		}

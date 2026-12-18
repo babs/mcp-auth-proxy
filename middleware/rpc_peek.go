@@ -103,32 +103,33 @@ func RPCPeek(cfg RPCPeekConfig) func(http.Handler) http.Handler {
 				rec.Email, _ = r.Context().Value(ContextEmail).(string)
 			}
 
-			// Conditions under which we skip body inspection entirely.
-			// Content-Type is parsed via mime.ParseMediaType so a
-			// client sending "Application/JSON" or
-			// "application/json; charset=utf-8" still matches —
-			// RFC 9110 §8.3 makes type/subtype case-insensitive.
-			// Without this, a client could suppress per-tool metrics
-			// and rpc_method/rpc_tool/rpc_id access-log enrichment
-			// just by varying the header case.
+			// Inspect small JSON bodies including Transfer-Encoding: chunked
+			// (ContentLength == -1) so chunked JSON-RPC calls cannot bypass
+			// audit logging or per-tool metrics. Known oversized bodies still
+			// fast-skip without reading.
 			if cfg.MaxBodyBytes == 0 ||
+				r.Body == nil || r.Body == http.NoBody ||
 				!isJSONContentType(r.Header.Get("Content-Type")) ||
-				r.ContentLength < 0 || r.ContentLength > cfg.MaxBodyBytes {
+				r.ContentLength > cfg.MaxBodyBytes {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			buf, err := io.ReadAll(io.LimitReader(r.Body, cfg.MaxBodyBytes+1))
-			// Always replay so downstream always sees a complete reader.
-			r.Body = io.NopCloser(bytes.NewReader(buf))
-
+			origBody := r.Body
+			buf, err := io.ReadAll(io.LimitReader(origBody, cfg.MaxBodyBytes+1))
 			if err != nil || int64(len(buf)) > cfg.MaxBodyBytes {
-				// Oversized or read error — pass through without parsing.
-				// Body is replayed with whatever was read (partial is fine; the
-				// real defense is the Content-Length pre-check above).
+				// Oversized chunked body or read error: stitch the already-read
+				// prefix back onto the unread stream so downstream receives the
+				// complete body without truncation.
+				r.Body = replayReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(buf), origBody),
+					Closer: origBody,
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
+			_ = origBody.Close()
+			r.Body = io.NopCloser(bytes.NewReader(buf))
 
 			// Strict peek: decode only the fields we care about.
 			type peekParams struct {
@@ -210,6 +211,11 @@ func RPCPeek(cfg RPCPeekConfig) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+type replayReadCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // isJSONContentType reports whether the Content-Type header value

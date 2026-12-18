@@ -345,3 +345,49 @@ func TestRPCPeek_DisabledWhenMaxZero(t *testing.T) {
 		t.Errorf("body not preserved when peek disabled\ngot:  %q\nwant: %q", got, body)
 	}
 }
+
+func TestRPCPeek_ChunkedBodyInspectedAndReplayed(t *testing.T) {
+	t.Run("small_chunked_extracts_rpc_fields", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"secret_tool"}}`
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/mcp", io.NopCloser(strings.NewReader(body)))
+		r.Header.Set("Content-Type", "application/json")
+		r.ContentLength = -1 // simulates Transfer-Encoding: chunked
+		r, rec := withLogRec(r)
+
+		var got []byte
+		mw := RPCPeek(defaultCfg())(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			got, _ = io.ReadAll(req.Body)
+			w.WriteHeader(http.StatusOK)
+		}))
+		mw.ServeHTTP(httptest.NewRecorder(), r)
+
+		if rec.RPCMethod != "tools/call" || rec.RPCTool != "secret_tool" || rec.RPCID != "7" {
+			t.Errorf("chunked RPC fields = (%q, %q, %q), want (tools/call, secret_tool, 7)", rec.RPCMethod, rec.RPCTool, rec.RPCID)
+		}
+		if string(got) != body {
+			t.Errorf("replayed body = %q, want %q", got, body)
+		}
+	})
+
+	t.Run("oversized_chunked_replays_full_stream_without_truncation", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"big","pad":"` + strings.Repeat("a", 200) + `"}}`
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/mcp", io.NopCloser(strings.NewReader(body)))
+		r.Header.Set("Content-Type", "application/json")
+		r.ContentLength = -1
+		r, rec := withLogRec(r)
+
+		var got []byte
+		mw := RPCPeek(smallCfg(64))(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			got, _ = io.ReadAll(req.Body)
+			w.WriteHeader(http.StatusOK)
+		}))
+		mw.ServeHTTP(httptest.NewRecorder(), r)
+
+		if rec.RPCMethod != "" {
+			t.Errorf("oversized chunked body should skip parsing, got method=%q", rec.RPCMethod)
+		}
+		if string(got) != body {
+			t.Errorf("oversized chunked body truncated: len=%d, want %d", len(got), len(body))
+		}
+	})
+}

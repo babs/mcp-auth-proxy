@@ -236,6 +236,7 @@ type sealedCode struct {
 	SvrVerifier string    `json:"sv,omitempty"`
 	Typ         string    `json:"typ"`
 	Audience    string    `json:"aud"`
+	IssuedAt    time.Time `json:"iat,omitempty"`
 	ExpiresAt   time.Time `json:"exp"`
 	// IdPRefreshToken is the IdP refresh token from the /callback code
 	// exchange, set only in upstream IdP token forwarding mode. /token
@@ -685,11 +686,23 @@ func loopbackRedirect(raw string) bool {
 	return err == nil && isLoopback(u)
 }
 
-// clientNameForbidden reports a client_name the proxy refuses: control
-// bytes, `,` (the X-User-Groups delimiter), and Unicode bidi controls,
-// which would reorder the consent-page text after the name, host included.
+// clientNameForbidden reports a client_name the proxy refuses: C0/DEL/C1
+// control characters, `,` (the X-User-Groups delimiter), and Unicode bidi
+// controls, which would reorder the consent-page text after the name.
 func clientNameForbidden(name string) bool {
-	return strings.ContainsAny(name, ",\r\n\t\x00\x0b\x0c\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			return true
+		case r == ',':
+			return true
+		case r == '\u061c' || r == '\u200e' || r == '\u200f' ||
+			(r >= '\u202a' && r <= '\u202e') ||
+			(r >= '\u2066' && r <= '\u2069'):
+			return true
+		}
+	}
+	return false
 }
 
 // cimdClientHost returns the host (port kept) of a Client ID Metadata

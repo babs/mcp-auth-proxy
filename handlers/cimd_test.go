@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/babs/mcp-auth-proxy/config"
 	"github.com/babs/mcp-auth-proxy/metrics"
@@ -64,11 +66,14 @@ func TestValidateCIMDClientID(t *testing.T) {
 		{"https://h/a b", false},
 		{"https://h/caf\u00e9.json", false},
 		{"HTTPS://h/x", false},
-		{"https://h/a%20b", true},
-		{"https://h/%7Euser/c.json", true},
-		{"https://h/", true},
-		{"https://h/client.json", true},
-		{"https://h:8443/c.json", true},
+		{"https://h.example.com/a%20b", true},
+		{"https://h.example.com/%7Euser/c.json", true},
+		{"https://h.example.com/", true},
+		{"https://h.example.com/client.json", true},
+		{"https://h.example.com:8443/c.json", true},
+		{"https://redis/c.json", false},
+		{"https://kubernetes./c.json", false},
+		{"https://localhost/c.json", false},
 		{"https://App.Example.com/c.json", true},
 		{"https://" + strings.Repeat("a", 63) + ".example.com/c", true},
 	}
@@ -107,6 +112,9 @@ func TestNewCIMDResolver_Transport(t *testing.T) {
 	}
 	if tr.MaxResponseHeaderBytes != 16<<10 {
 		t.Errorf("MaxResponseHeaderBytes = %d, want %d", tr.MaxResponseHeaderBytes, 16<<10)
+	}
+	if !tr.DisableCompression {
+		t.Error("DisableCompression = false, want true")
 	}
 }
 
@@ -186,7 +194,7 @@ func cimdURL(t *testing.T, srv *httptest.Server, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "https://localhost:" + port + path
+	return "https://cimd.test.invalid:" + port + path
 }
 
 // trustTestServer trusts the httptest certificate. It names example.com,
@@ -205,7 +213,7 @@ func allowLoopbackDial(netip.Addr) error { return nil }
 func newTestCIMDResolver(t *testing.T, srv *httptest.Server, allow string) *CIMDResolver {
 	t.Helper()
 	return NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, mustWebAllowlist(t, allow), config.CIMDHostAllowlist{},
-		CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv)})
+		CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv), ResolveHostOverride: "127.0.0.1"})
 }
 
 func assertCIMDResult(t *testing.T, ce *cimdError, want cimdResult, before, beforeTotal float64) *cimdError {
@@ -236,7 +244,7 @@ func TestCIMDResolve_DefaultGuardBlocksLoopback(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer srv.Close()
-	r := NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, config.CIMDHostAllowlist{}, CIMDResolverOptions{TLSClientConfigOverride: trustTestServer(srv)})
+	r := NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, config.CIMDHostAllowlist{}, CIMDResolverOptions{TLSClientConfigOverride: trustTestServer(srv), ResolveHostOverride: "127.0.0.1"})
 	before, beforeTotal := testutil.ToFloat64(metrics.CIMDFetch.WithLabelValues(string(cimdSSRFBlocked))), cimdFetchTotal()
 
 	client, ce := r.Resolve(context.Background(), cimdURL(t, srv, "/client.json"), "https://proxy.example")
@@ -293,7 +301,7 @@ func TestCIMDResolve_HostAllowlist(t *testing.T) {
 			t.Fatal(err)
 		}
 		return NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, hosts,
-			CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv)})
+			CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv), ResolveHostOverride: "127.0.0.1"})
 	}
 
 	for _, tc := range []struct {
@@ -324,8 +332,8 @@ func TestCIMDResolve_HostAllowlist(t *testing.T) {
 	t.Run("exact entry matches case-insensitively and fetches", func(t *testing.T) {
 		hits.Store(0)
 		before := testutil.ToFloat64(metrics.CIMDFetch.WithLabelValues("ok"))
-		upper := strings.Replace(clientID, "https://localhost:", "https://LOCALHOST:", 1)
-		client, ce := resolver(t, "*.example.com, LocalHost").Resolve(context.Background(), upper, "https://proxy.example")
+		upper := strings.Replace(clientID, "https://cimd.test.invalid:", "https://CIMD.TEST.INVALID:", 1)
+		client, ce := resolver(t, "*.example.com, Cimd.Test.Invalid").Resolve(context.Background(), upper, "https://proxy.example")
 		if ce != nil {
 			t.Fatalf("Resolve: %v", ce)
 		}
@@ -359,7 +367,9 @@ func TestCIMDResolve(t *testing.T) {
 		{name: "document under REDIRECT_URIS_ALLOWLIST", allow: "https://app.example/cb,http://127.0.0.1/cb",
 			body: validDoc, want: cimdOK},
 		{name: "client_id trailing slash", body: func(id string) string { return validDoc(id + "/") }, want: cimdDocInvalid},
-		{name: "client_id host case", body: func(id string) string { return validDoc(strings.Replace(id, "localhost", "LOCALHOST", 1)) }, want: cimdDocInvalid},
+		{name: "client_id host case", body: func(id string) string {
+			return validDoc(strings.Replace(id, "cimd.test.invalid", "CIMD.TEST.INVALID", 1))
+		}, want: cimdDocInvalid},
 		{name: "empty redirect_uris", body: func(id string) string {
 			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":[]}`
 		}, want: cimdDocInvalid},
@@ -647,5 +657,112 @@ func TestCIMDResolve_HostNotHostname(t *testing.T) {
 	}
 	if dialed {
 		t.Error("a dial was attempted for a non-hostname host")
+	}
+}
+
+func TestCIMDResolve_PerHostConcurrencyCap(t *testing.T) {
+	started := make(chan struct{}, cimdMaxPerHostInFlight+1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+
+	var clientID string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"client_id":` + jsonStr(clientID) + `,"redirect_uris":["https://app.example/cb"]}`))
+	}))
+	defer srv.Close()
+	// Registered after srv.Close() so LIFO releases blocked handlers before Close waits.
+	defer releaseAll()
+	clientID = cimdURL(t, srv, "/client.json")
+	r := newTestCIMDResolver(t, srv, "")
+
+	done := make(chan *cimdError, cimdMaxPerHostInFlight)
+	for range cimdMaxPerHostInFlight {
+		go func() {
+			_, ce := r.Resolve(context.Background(), clientID, "https://proxy.example")
+			done <- ce
+		}()
+	}
+	for range cimdMaxPerHostInFlight {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight CIMD fetches to start")
+		}
+	}
+
+	// Next concurrent request to the same host must fail fast without exhausting global sem.
+	if len(r.sem) >= cap(r.sem) {
+		t.Fatalf("global sem full (%d/%d) from single host", len(r.sem), cap(r.sem))
+	}
+	extra := make(chan *cimdError, 1)
+	go func() {
+		_, ce := r.Resolve(context.Background(), clientID, "https://proxy.example")
+		extra <- ce
+	}()
+	select {
+	case ce := <-extra:
+		if ce == nil || !errors.Is(ce, errCIMDCapacity) {
+			t.Fatalf("expected errCIMDCapacity at per-host cap, got %v", ce)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("extra same-host fetch blocked instead of failing fast at per-host cap")
+	}
+
+	releaseAll()
+	for range cimdMaxPerHostInFlight {
+		if err := <-done; err != nil {
+			t.Errorf("in-flight resolve failed: %v", err)
+		}
+	}
+}
+
+func TestCIMD_FQDNDialAddr(t *testing.T) {
+	cases := map[string]string{
+		"redis.default:443":     "redis.default.:443",
+		"example.com:443":       "example.com.:443",
+		"example.com.:443":      "example.com.:443",
+		"127.0.0.1:443":         "127.0.0.1:443",
+		"[::1]:443":             "[::1]:443",
+		"[::ffff:10.0.0.1]:443": "[::ffff:10.0.0.1]:443",
+	}
+	for in, want := range cases {
+		if got := fqdnDialAddr(in); got != want {
+			t.Errorf("fqdnDialAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	r := NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, config.CIMDHostAllowlist{}, CIMDResolverOptions{})
+	tr := r.client.Transport.(*http.Transport)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := tr.DialContext(ctx, "tcp", "redis.default.invalid:443")
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) {
+		t.Skipf("environment did not return *net.DNSError for .invalid lookup: %v", err)
+	}
+	if !strings.HasSuffix(dnsErr.Name, ".") {
+		t.Errorf("DNS lookup name = %q, want trailing dot to bypass ndots search domains", dnsErr.Name)
+	}
+}
+
+func TestWriteCIMDError_SSRFMatchesFetchDescription(t *testing.T) {
+	req1 := httptest.NewRequest(http.MethodGet, "/authorize", nil)
+	rr1 := httptest.NewRecorder()
+	writeCIMDError(rr1, req1, cimdSSRFBlocked)
+
+	req2 := httptest.NewRequest(http.MethodGet, "/authorize", nil)
+	rr2 := httptest.NewRecorder()
+	writeCIMDError(rr2, req2, cimdFetchError)
+
+	if rr1.Code != rr2.Code || rr1.Body.String() != rr2.Body.String() {
+		t.Errorf("SSRF and fetch errors differ (DNS oracle):\n ssrf = %d %s\nfetch = %d %s",
+			rr1.Code, rr1.Body.String(), rr2.Code, rr2.Body.String())
 	}
 }
