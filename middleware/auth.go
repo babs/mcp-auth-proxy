@@ -194,6 +194,10 @@ func (a *Auth) Validate(next http.Handler) http.Handler {
 			return
 		}
 
+		if rec := LogRecordFromContext(r.Context()); rec != nil {
+			rec.Sub = claims.Subject
+			rec.Email = claims.Email
+		}
 		ctx := context.WithValue(r.Context(), ContextSubject, claims.Subject)
 		ctx = context.WithValue(ctx, ContextEmail, claims.Email)
 		ctx = context.WithValue(ctx, ContextGroups, claims.Groups)

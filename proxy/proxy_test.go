@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1094,4 +1096,513 @@ func TestProxy_StripsUpstreamConsentCookies(t *testing.T) {
 			t.Errorf("Set-Cookie = %q, want absent", got)
 		}
 	})
+}
+
+func TestProxy_RejectsMountTraversal(t *testing.T) {
+	var upstreamHits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	handler, err := Handler(upstream.URL+"/mcp", zap.NewNop(), Config{})
+	if err != nil {
+		t.Fatalf("Handler: %v", err)
+	}
+
+	rejected := []struct {
+		name    string
+		path    string
+		rawPath string
+	}{
+		{"dotdot", "/mcp/../admin", ""},
+		{"dot", "/mcp/./admin", ""},
+		{"matrix_dotdot", "/mcp/..;/admin", ""},
+		{"matrix_dot", "/mcp/.;/admin", ""},
+		{"matrix_param_dotdot", "/mcp/..;jsessionid=1/admin", ""},
+		{"matrix_encoded_dotdot", "/mcp/..;/admin", "/mcp/%2e%2e;/admin"},
+		{"encoded_dotdot", "/mcp/../admin", "/mcp/%2e%2e/admin"},
+		{"encoded_slash", "/mcp/..%2fadmin", "/mcp/..%2fadmin"},
+		{"encoded_slash_upper", "/mcp/foo/admin", "/mcp/foo%2F..%2Fadmin"},
+		{"encoded_backslash", "/mcp/admin", "/mcp/%5c..%5cadmin"},
+		{"literal_backslash", `/mcp/\..\admin`, ""},
+		{"sibling_prefix", "/mcp2", ""},
+		{"double_leading_slash", "//mcp/sse", ""},
+	}
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			before := upstreamHits
+			req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+			req.URL.Path = tc.path
+			req.URL.RawPath = tc.rawPath
+			req = req.WithContext(context.WithValue(req.Context(), middleware.ContextSubject, "u"))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+			}
+			if upstreamHits != before {
+				t.Errorf("traversal request reached upstream")
+			}
+		})
+	}
+
+	allowed := []struct {
+		name    string
+		path    string
+		rawPath string
+	}{
+		{"exact_mount", "/mcp", ""},
+		{"trailing_slash", "/mcp/", ""},
+		{"subpath", "/mcp/sse", ""},
+		{"dots_in_segment_name", "/mcp/v1.2/tool..name", ""},
+		{"encoded_space", "/mcp/file name", "/mcp/file%20name"},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			before := upstreamHits
+			req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+			req.URL.Path = tc.path
+			req.URL.RawPath = tc.rawPath
+			req = req.WithContext(context.WithValue(req.Context(), middleware.ContextSubject, "u"))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
+			}
+			if upstreamHits != before+1 {
+				t.Errorf("valid request did not reach upstream")
+			}
+		})
+	}
+}
+
+func TestRedirectFollow_ReplayCap(t *testing.T) {
+	t.Run("no_redirect_streams_body_above_replay_cap", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("x"), maxRedirectReplayBodyBytes*4)
+		var gotLen int
+		mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			b, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			gotLen = len(b)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		})
+		tr := &redirectFollowingTransport{base: mock}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip: %v", err)
+		}
+		_ = resp.Body.Close()
+		if gotLen != len(payload) {
+			t.Errorf("upstream got %d bytes, want %d", gotLen, len(payload))
+		}
+	})
+
+	t.Run("cap_bounded_and_known_length_above_cap_skips_tee", func(t *testing.T) {
+		if maxRedirectReplayBodyBytes > 256<<10 {
+			t.Fatalf("maxRedirectReplayBodyBytes = %d, want <= %d", maxRedirectReplayBodyBytes, 256<<10)
+		}
+		payload := bytes.Repeat([]byte("m"), maxRedirectReplayBodyBytes+1)
+		var sawTee, sawJoined bool
+		mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			_, sawTee = req.Body.(*replayBodyTee)
+			_, sawJoined = req.Body.(*joinedReadCloser)
+			_, _ = io.Copy(io.Discard, req.Body)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		})
+		tr := &redirectFollowingTransport{base: mock}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip: %v", err)
+		}
+		_ = resp.Body.Close()
+		if sawTee || sawJoined {
+			t.Errorf("known-length body above replay cap must pass straight through (sawTee=%v sawJoined=%v)", sawTee, sawJoined)
+		}
+	})
+
+	t.Run("redirect_rejects_known_length_above_cap", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("y"), maxRedirectReplayBodyBytes+1)
+		mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			_, _ = io.Copy(io.Discard, req.Body)
+			return &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     http.Header{"Location": []string{"/mcp/"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		})
+		tr := &redirectFollowingTransport{base: mock}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatal("expected error replaying body above cap, got nil")
+		}
+	})
+
+	t.Run("redirect_rejects_chunked_unknown_length_above_cap", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("z"), maxRedirectReplayBodyBytes+1)
+		mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			_, _ = io.Copy(io.Discard, req.Body)
+			return &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     http.Header{"Location": []string{"/mcp/"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		})
+		tr := &redirectFollowingTransport{base: mock}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", io.NopCloser(bytes.NewReader(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.ContentLength = -1
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Fatal("expected error replaying chunked body above cap, got nil")
+		}
+	})
+
+	t.Run("redirect_replays_body_at_exact_cap", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), maxRedirectReplayBodyBytes)
+		var hops []int
+		mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			b, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			hops = append(hops, len(b))
+			if req.URL.Path == "/mcp" {
+				return &http.Response{
+					StatusCode: http.StatusTemporaryRedirect,
+					Header:     http.Header{"Location": []string{"/mcp/"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		})
+		tr := &redirectFollowingTransport{base: mock}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip at exact cap: %v", err)
+		}
+		_ = resp.Body.Close()
+		if len(hops) != 2 || hops[0] != len(payload) || hops[1] != len(payload) {
+			t.Errorf("hops = %v, want [%d %d]", hops, len(payload), len(payload))
+		}
+	})
+}
+
+type trackingReadCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (tr *trackingReadCloser) Close() error {
+	tr.closed.Store(true)
+	return nil
+}
+
+func TestReplayBodyTee_ReleasesBackingArrayAndPropagatesClose(t *testing.T) {
+	src := &trackingReadCloser{Reader: bytes.NewReader(bytes.Repeat([]byte("a"), maxRedirectReplayBodyBytes+64))}
+	tee := &replayBodyTee{src: src, limit: maxRedirectReplayBodyBytes}
+
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	if !tee.overflowed {
+		t.Fatal("expected overflowed=true")
+	}
+	if cap(tee.buf.Bytes()) != 0 {
+		t.Errorf("backing array retained after overflow: cap=%d, want 0", cap(tee.buf.Bytes()))
+	}
+	// Close detaches hop 1 without closing src so fast 307/308 can still drain.
+	if err := tee.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if src.closed.Load() {
+		t.Error("Close must not close underlying ReadCloser before redirect decision")
+	}
+	if _, err := tee.Read(make([]byte, 1)); !errors.Is(err, http.ErrBodyReadAfterClose) {
+		t.Errorf("Read after Close = %v, want ErrBodyReadAfterClose", err)
+	}
+	tee.discardAndClose()
+	if !src.closed.Load() {
+		t.Error("discardAndClose did not close underlying ReadCloser")
+	}
+}
+
+func TestRedirectFollow_Fast307WithCloseAndSlowBody_NoRace(t *testing.T) {
+	var hop2Body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp" {
+			w.Header().Set("Connection", "close")
+			w.Header().Set("Location", "/mcp/")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		var err error
+		hop2Body, err = io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	want := strings.Repeat("chunk-data-", 8)
+	pr, pw := io.Pipe()
+	tracked := &trackingReadCloser{Reader: pr}
+	go func() {
+		for range 8 {
+			if _, err := pw.Write([]byte("chunk-data-")); err != nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		_ = pw.Close()
+	}()
+
+	tr := &redirectFollowingTransport{base: srv.Client().Transport}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/mcp", tracked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip failed on fast 307 + Connection: close: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if string(hop2Body) != want {
+		t.Errorf("hop 2 body = %q, want %q", string(hop2Body), want)
+	}
+	if !tracked.closed.Load() {
+		t.Error("origin request body was not closed")
+	}
+}
+
+func TestRedirectFollow_Fast307ConnectionClose_ReplaysKnownLengthAndChunked(t *testing.T) {
+	cases := []struct {
+		name    string
+		size    int
+		chunked bool
+	}{
+		{"known_128k", 128 << 10, false},
+		{"known_200k", 200 << 10, false},
+		{"chunked_98k", 98 << 10, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := bytes.Repeat([]byte("p"), tc.size)
+			var gotBody []byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/mcp" {
+					w.Header().Set("Connection", "close")
+					w.Header().Set("Location", "/mcp/")
+					w.WriteHeader(http.StatusTemporaryRedirect)
+					return
+				}
+				var err error
+				gotBody, err = io.ReadAll(r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			tr := &redirectFollowingTransport{base: srv.Client().Transport}
+			var body io.Reader = bytes.NewReader(payload)
+			if tc.chunked {
+				body = io.NopCloser(bytes.NewReader(payload))
+			}
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/mcp", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			resp, err := tr.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			if !bytes.Equal(gotBody, payload) {
+				t.Errorf("hop 2 body len = %d, want %d matching payload", len(gotBody), len(payload))
+			}
+		})
+	}
+}
+
+func TestRedirectFollow_NonRedirectDiscardsBufferAndDetachesBody(t *testing.T) {
+	for _, chunked := range []bool{false, true} {
+		name := "known_length"
+		if chunked {
+			name = "chunked"
+		}
+		t.Run(name, func(t *testing.T) {
+			payload := bytes.Repeat([]byte("s"), 200<<10)
+			var capturedTee *replayBodyTee
+			mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tee, ok := req.Body.(*replayBodyTee); ok {
+					capturedTee = tee
+				}
+				if _, err := io.Copy(io.Discard, req.Body); err != nil {
+					return nil, err
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("data: ok\n\n")),
+					Request:    req,
+				}, nil
+			})
+			tr := &redirectFollowingTransport{base: mock}
+			var body io.Reader = bytes.NewReader(payload)
+			if chunked {
+				body = io.NopCloser(bytes.NewReader(payload))
+			}
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if chunked {
+				req.ContentLength = -1
+			}
+			resp, err := tr.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("RoundTrip: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+
+			if resp.Request.Body != http.NoBody {
+				t.Errorf("resp.Request.Body = %T, want http.NoBody on non-redirect response", resp.Request.Body)
+			}
+			if chunked {
+				if capturedTee == nil {
+					t.Fatal("expected chunked request to use replayBodyTee")
+				}
+				if cap(capturedTee.buf.Bytes()) != 0 {
+					t.Errorf("tee.buf retained %d bytes on non-redirect SSE response", cap(capturedTee.buf.Bytes()))
+				}
+			}
+		})
+	}
+}
+
+func TestRedirectFollow_Early401WithBlockingPipe_NoDeadlock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+
+	tr := &redirectFollowingTransport{base: srv.Client().Transport}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/mcp", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			done <- -1
+			return
+		}
+		_ = resp.Body.Close()
+		done <- resp.StatusCode
+	}()
+
+	select {
+	case code := <-done:
+		if code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RoundTrip deadlocked on early 401 with blocked pipe body")
+	}
+}
+
+func TestRedirectFollow_EmptyChunkedPost307(t *testing.T) {
+	var hops int
+	mock := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		hops++
+		b, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) != 0 {
+			t.Errorf("hop %d body len = %d, want 0", hops, len(b))
+		}
+		if req.URL.Path == "/mcp" {
+			return &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     http.Header{"Location": []string{"/mcp/"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})
+
+	tr := &redirectFollowingTransport{base: mock}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://backend.example.com/mcp", io.NopCloser(strings.NewReader("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1 // chunked empty body
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip empty chunked 307: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || hops != 2 {
+		t.Errorf("got status=%d hops=%d, want 200 and 2 hops", resp.StatusCode, hops)
+	}
 }

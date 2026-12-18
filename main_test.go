@@ -27,6 +27,7 @@ import (
 	"github.com/babs/mcp-auth-proxy/handlers"
 	"github.com/babs/mcp-auth-proxy/metrics"
 	"github.com/babs/mcp-auth-proxy/middleware"
+	tok "github.com/babs/mcp-auth-proxy/token"
 )
 
 // TestCIDRAwareKey covers R2-H1: keying walks XFF right-to-left from
@@ -161,6 +162,108 @@ func TestCIDRAwareKey(t *testing.T) {
 			t.Errorf("fallback should not error, got %v", err)
 		}
 	})
+	t.Run("multiple_xff_headers_walks_rightmost_header_first", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.RemoteAddr = "10.1.2.3:12345"
+		// Attacker sent the first XFF header; ingress appended a second header line.
+		req.Header.Add("X-Forwarded-For", "198.51.100.1")
+		req.Header.Add("X-Forwarded-For", "203.0.113.99, 10.42.0.7")
+		key, err := keyFn(req)
+		if err != nil {
+			t.Fatalf("keyFn: %v", err)
+		}
+		if key != "203.0.113.99" {
+			t.Errorf("got %q, want 203.0.113.99 (must walk across all XFF header values)", key)
+		}
+	})
+	t.Run("ipv6_xff_canonicalized_to_slash_64_matching_remote_addr", func(t *testing.T) {
+		req1 := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req1.RemoteAddr = "10.1.2.3:12345"
+		req1.Header.Set("X-Forwarded-For", "2001:db8:1:2::1, 10.42.0.7")
+
+		req2 := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req2.RemoteAddr = "10.1.2.3:12345"
+		req2.Header.Set("X-Forwarded-For", "2001:db8:1:2:dead:beef:cafe:1234, 10.42.0.7")
+
+		direct := httptest.NewRequest(http.MethodGet, "/x", nil)
+		direct.RemoteAddr = "[2001:db8:1:2::99]:443"
+
+		k1, err := keyFn(req1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k2, err := keyFn(req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kd, err := keyByRemoteAddr(direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k1 != k2 || k1 != kd {
+			t.Errorf("IPv6 keys diverged: xff1=%q xff2=%q direct=%q", k1, k2, kd)
+		}
+	})
+}
+
+func TestRequireMountPath_BlocksTraversal(t *testing.T) {
+	called := 0
+	mw := requireMountPath("/mcp")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called++
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		path    string
+		rawPath string
+		want    int
+	}{
+		{"/mcp", "", http.StatusOK},
+		{"/mcp/sse", "", http.StatusOK},
+		{"/mcp/../admin", "", http.StatusBadRequest},
+		{"/mcp/../admin", "/mcp/%2e%2e/admin", http.StatusBadRequest},
+		{"/mcp/..%2fadmin", "/mcp/..%2fadmin", http.StatusBadRequest},
+		{`/mcp/\..\admin`, "", http.StatusBadRequest},
+		{"/other", "", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req.URL.Path = tc.path
+		req.URL.RawPath = tc.rawPath
+		rr := httptest.NewRecorder()
+		mw.ServeHTTP(rr, req)
+		if rr.Code != tc.want {
+			t.Errorf("path=%q raw=%q: status = %d, want %d", tc.path, tc.rawPath, rr.Code, tc.want)
+		}
+	}
+	if called != 2 {
+		t.Errorf("next called %d times, want 2", called)
+	}
+
+	// Authenticated traversal rejection must still record sub/email in the
+	// access-log record because authMW.Validate populates them before requireMountPath.
+	tm, err := tok.NewManager([]byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	accessTok, _, err := tm.Issue("https://proxy.example.com", "user-42", "u42@example.com", "cid", nil, time.Hour, "https://proxy.example.com/mcp")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	authMW := middleware.NewAuth(tm, zap.NewNop(), "https://proxy.example.com", "/mcp", time.Time{})
+	chain := authMW.Validate(requireMountPath("/mcp")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req.URL.Path = "/mcp/../admin"
+	req.Header.Set("Authorization", "Bearer "+accessTok)
+	ctx, rec := middleware.InjectLogRecord(req.Context())
+	rr := httptest.NewRecorder()
+	chain.ServeHTTP(rr, req.WithContext(ctx))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+	if rec.Sub != "user-42" || rec.Email != "u42@example.com" {
+		t.Errorf("access log record = (%q, %q), want (user-42, u42@example.com)", rec.Sub, rec.Email)
+	}
 }
 
 // TestZapMiddleware_SkipRE verifies ACCESS_LOG_SKIP_RE suppresses the

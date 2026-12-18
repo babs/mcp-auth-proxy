@@ -365,6 +365,7 @@ func main() {
 
 	r.Group(func(r chi.Router) {
 		r.Use(authMW.Validate)
+		r.Use(requireMountPath(cfg.UpstreamMCPMountPath))
 		r.Use(middleware.RPCPeek(middleware.RPCPeekConfig{
 			MaxBodyBytes: cfg.MCPLogBodyMax,
 			Logger:       logger,
@@ -539,6 +540,22 @@ func mustLogger(level string) *zap.Logger {
 // so the router composition is identical in both modes.
 func passthrough(next http.Handler) http.Handler { return next }
 
+// requireMountPath blocks dot-segments, encoded slashes/backslashes, and
+// mount escapes before RPCPeek or the reverse proxy see the request.
+func requireMountPath(mountPath string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !proxy.ValidProxiedPath(r.URL, mountPath) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"invalid request path"}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // keyByRemoteAddr keys on the TCP peer, never on a header, so the key
 // cannot be spoofed by a client reaching the pod directly. IPv6 is
 // reduced to its /64 so a client cannot rotate within its own prefix.
@@ -595,33 +612,28 @@ func cidrAwareKey(cidrs []*net.IPNet, header string) httprate.KeyFunc {
 		if ip == nil || !cidrContainsAny(cidrs, ip) {
 			return keyByRemoteAddr(r)
 		}
-		raw := r.Header.Get(header)
-		if raw == "" {
+		vals := r.Header.Values(header)
+		if len(vals) == 0 {
 			return keyByRemoteAddr(r)
 		}
-		// Walk right-to-left: the rightmost entry was added by the
-		// trusted ingress (its view of the immediate peer); each
-		// step left was added by the hop further out. Stop at the
-		// first hop NOT in the trusted-proxy set — that is the
-		// closest untrusted origin (the actual client per the
-		// trusted ingress).
-		hops := strings.Split(raw, ",")
-		for i := len(hops) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(hops[i])
-			if candidate == "" {
-				continue
-			}
-			// IPv6 forms in XFF are usually bare (RFC 7239 §6 uses
-			// the `Forwarded` header for bracketed forms); strip a
-			// stray bracket pair and a trailing :port for both
-			// families just in case an upstream synthesizes them.
-			candidate = stripPortAndBrackets(candidate)
-			hopIP := net.ParseIP(candidate)
-			if hopIP == nil {
-				return keyByRemoteAddr(r)
-			}
-			if !cidrContainsAny(cidrs, hopIP) {
-				return canonicalIPKey(hopIP), nil
+		// Walk right-to-left across every header occurrence (RFC 9110 §5.3)
+		// and comma-separated hop so a second appended header line cannot be
+		// ignored in favor of an attacker-supplied first line.
+		for vi := len(vals) - 1; vi >= 0; vi-- {
+			hops := strings.Split(vals[vi], ",")
+			for i := len(hops) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(hops[i])
+				if candidate == "" {
+					continue
+				}
+				candidate = stripPortAndBrackets(candidate)
+				hopIP := net.ParseIP(candidate)
+				if hopIP == nil {
+					return keyByRemoteAddr(r)
+				}
+				if !cidrContainsAny(cidrs, hopIP) {
+					return canonicalIPKey(hopIP), nil
+				}
 			}
 		}
 		return keyByRemoteAddr(r)
@@ -653,15 +665,10 @@ func stripPortAndBrackets(s string) string {
 	return s
 }
 
-// canonicalIPKey mirrors httprate's internal canonicalisation so the
-// trusted-XFF key collates with the direct-RemoteAddr key. Without
-// this, a v4-mapped v6 form ("::ffff:1.2.3.4") would bucket
-// separately from the bare v4 ("1.2.3.4").
+// canonicalIPKey delegates to httprate.CanonicalizeIP so trusted-header
+// keys match keyByRemoteAddr, including IPv4-mapped IPv6 and IPv6 /64 masking.
 func canonicalIPKey(ip net.IP) string {
-	if v4 := ip.To4(); v4 != nil {
-		return v4.String()
-	}
-	return ip.String()
+	return httprate.CanonicalizeIP(ip.String())
 }
 
 // rateLimiter builds an httprate middleware that emits an OAuth error on
