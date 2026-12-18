@@ -85,6 +85,7 @@ sec='select(.kind == "Deployment" and .metadata.name == "mcp-auth-proxy") | .spe
 
 check "runAsNonRoot=true"             "$sec.runAsNonRoot"          'true'
 check "seccompProfile=RuntimeDefault" "$sec.seccompProfile.type"   'RuntimeDefault'
+check "automountServiceAccountToken=false" 'select(.kind == "Deployment" and .metadata.name == "mcp-auth-proxy") | .spec.template.spec.automountServiceAccountToken' 'false'
 
 # HA assumption baked into the PodDisruptionBudget — single-replica
 # deployments break PDB minAvailable=1 during voluntary disruptions.

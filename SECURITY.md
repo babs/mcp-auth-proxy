@@ -50,13 +50,13 @@ on `master`. Older versions do not receive backports.
 
 | Version | Supported |
 |---------|-----------|
-| `v1.x` (latest minor)  | ✅ |
-| `< v1.0` (pre-release) | ❌ |
+| `v2.x` (latest minor)  | ✅ |
+| `< v2.0`               | ❌ |
 
 The container images at
 `ghcr.io/babs/mcp-auth-proxy` follow the same support window. When a
-security fix lands, we publish a new patch tag (`v1.x.y`) and update
-the `:v1` floating tag.
+security fix lands, we publish a new patch tag (`v2.x.y`) and update
+the `:2` and `:2.x` floating tags.
 
 ## Coordinated disclosure timeline
 
@@ -161,18 +161,22 @@ If you prefer to stay anonymous, we will honor that.
 
 There is no monetary bounty program at this time.
 
-## Cryptographic verification (optional)
+## Cryptographic verification
 
-The container images at `ghcr.io/babs/mcp-auth-proxy` are built by
-GitHub Actions; the build is reproducible from the tagged commit
-(`docs/release-checklist.md` documents the procedure). If you need
-to verify a binary against the source, build from the same tag with
-the same Go toolchain and compare hashes.
+The multi-arch container images at `ghcr.io/babs/mcp-auth-proxy` are built by
+GitHub Actions with embedded SLSA provenance and SBOM attestations, and signed
+keylessly with Sigstore Cosign (Fulcio OIDC + Rekor transparency log):
 
-We do not currently sign releases with a long-lived PGP key. The
-GitHub Security Advisory channel is already an encrypted,
-authenticated transport — please use it for sensitive material
-rather than email.
+```bash
+cosign verify \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp='^https://github\.com/babs/mcp-auth-proxy/\.github/workflows/release\.yml@refs/tags/v' \
+  ghcr.io/babs/mcp-auth-proxy:2.5.2
+```
+
+We do not sign releases with a long-lived PGP key. The GitHub Security Advisory
+channel is already an encrypted, authenticated transport — please use it for
+sensitive material rather than email.
 
 ## Companion documents
 
