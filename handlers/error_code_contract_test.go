@@ -335,7 +335,6 @@ var descToCode = map[string]string{
 	"writeCIMDError: client_id host is not allowed by the operator":                                 codeClientMetadataHostNotAllowed,
 	"openAndValidateClient: client_id host is not allowed by the operator":                          codeClientMetadataHostNotAllowed,
 	"writeCIMDError: private_key_jwt not supported, use none":                                       codeClientMetadataInvalid,
-	"writeCIMDError: client_id host resolves to a non-public address":                               codeClientMetadataUnavailable,
 	"writeCIMDError: client metadata document exceeds the size cap":                                 codeClientMetadataUnavailable,
 	"writeCIMDError: client metadata document could not be fetched":                                 codeClientMetadataUnavailable,
 	"checkCustomRedirect: redirect_uri must be in canonical form; percent-encode special characters":/* no code */ "",

@@ -1185,7 +1185,7 @@ func checkWebRedirectEntry(e string) (string, bool, error) {
 // "127.0.0.1" and "::1" would miss the rest of 127/8 and the mapped form.
 func IsLoopbackHost(host string) bool {
 	host = strings.TrimSuffix(host, ".")
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -1377,10 +1377,7 @@ func validateOIDCIssuerURL(raw string, allowInsecureHTTP bool) error {
 			return nil
 		}
 		host := strings.TrimSuffix(u.Hostname(), ".")
-		if host == "localhost" {
-			return nil
-		}
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if IsLoopbackHost(host) {
 			return nil
 		}
 		return fmt.Errorf("OIDC_ISSUER_URL uses http:// but host %q is not loopback; https required (cleartext OIDC exposes the client secret)", host)
@@ -1524,7 +1521,7 @@ func validateUpstreamMCPURL(raw string) (string, string, error) {
 			return "", "", fmt.Errorf("UPSTREAM_MCP_URL path may only contain unreserved characters and '/', got %q", u.Path)
 		}
 	}
-	reserved := []string{"/healthz", "/register", "/authorize", "/callback", "/token", "/.well-known"}
+	reserved := []string{"/healthz", "/register", "/authorize", "/consent", "/callback", "/token", "/.well-known"}
 	for _, r := range reserved {
 		if u.Path == r || strings.HasPrefix(u.Path, r+"/") {
 			return "", "", fmt.Errorf("UPSTREAM_MCP_URL path %q collides with reserved route %q", u.Path, r)
@@ -1557,11 +1554,8 @@ func validateProxyBaseURL(raw string) error {
 		// ok
 	case "http":
 		host := strings.TrimSuffix(u.Hostname(), ".")
-		if host != "localhost" {
-			ip := net.ParseIP(host)
-			if ip == nil || !ip.IsLoopback() {
-				return fmt.Errorf("PROXY_BASE_URL uses http:// but host %q is not loopback; https required", host)
-			}
+		if !IsLoopbackHost(host) {
+			return fmt.Errorf("PROXY_BASE_URL uses http:// but host %q is not loopback; https required", host)
 		}
 	default:
 		return fmt.Errorf("PROXY_BASE_URL must use https:// (or http:// to a loopback host), got scheme %q", u.Scheme)

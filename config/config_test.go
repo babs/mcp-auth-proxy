@@ -1627,6 +1627,8 @@ func TestLoad_UpstreamMCPURL_ReservedPrefix_NotShadowed(t *testing.T) {
 		{"/healthz", true},
 		{"/register", true},
 		{"/authorize", true},
+		{"/consent", true},
+		{"/consent/x", true},
 		{"/callback", true},
 		{"/token", true},
 		// Slash-bounded prefix: rejected.
@@ -1638,6 +1640,7 @@ func TestLoad_UpstreamMCPURL_ReservedPrefix_NotShadowed(t *testing.T) {
 		{"/registerx", false},
 		{"/tokenize", false},
 		{"/callbacks", false},
+		{"/consents", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
@@ -2903,5 +2906,30 @@ func TestRefreshTTLWarnings_FamilyMaxAge(t *testing.T) {
 				t.Fatalf("RefreshTTLWarnings() = %+v, want one %s naming both values", got, event)
 			}
 		})
+	}
+}
+
+func TestIsLoopbackHost_CaseInsensitive(t *testing.T) {
+	cases := map[string]bool{
+		"localhost":   true,
+		"LOCALHOST":   true,
+		"LocalHost.":  true,
+		"127.0.0.1":   true,
+		"::1":         true,
+		"example.com": false,
+		"":            false,
+	}
+	for host, want := range cases {
+		if got := IsLoopbackHost(host); got != want {
+			t.Errorf("IsLoopbackHost(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestLoad_OIDCIssuerURL_LoopbackCaseInsensitive(t *testing.T) {
+	setAllRequired(t)
+	t.Setenv("OIDC_ISSUER_URL", "http://LOCALHOST:8080/realms/test")
+	if _, err := Load(); err != nil {
+		t.Fatalf("Load rejected uppercase localhost OIDC_ISSUER_URL: %v", err)
 	}
 }

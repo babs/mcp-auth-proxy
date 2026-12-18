@@ -152,7 +152,7 @@ local grace = tonumber(ARGV[4])
 if grace and grace > 0 then
   local prior = tonumber(redis.call("GET", KEYS[2]))
   local now = tonumber(ARGV[3])
-  if prior and now and (now - prior) < grace then
+  if prior and now and math.abs(now - prior) < grace then
     return {0, 1, 0}
   end
 end

@@ -197,7 +197,7 @@ func TestAuthorize_CIMDResolveFailures(t *testing.T) {
 			if tc.clientID != "" {
 				clientID = tc.clientID
 			}
-			opts := CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv)}
+			opts := CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv), ResolveHostOverride: "127.0.0.1"}
 			if tc.guarded {
 				opts.DialGuardOverride = nil
 			}

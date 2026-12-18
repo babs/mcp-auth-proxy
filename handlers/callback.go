@@ -293,7 +293,9 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			return
 		}
 
-		idToken, err := verify(r.Context(), rawIDToken)
+		verifyCtx, verifyCancel := context.WithTimeout(r.Context(), oidcExchangeTTL)
+		defer verifyCancel()
+		idToken, err := verify(verifyCtx, rawIDToken)
 		if err != nil {
 			logger.Error("id_token_verification_failed", zap.Error(err))
 			metrics.AccessDenied.WithLabelValues("id_token_verification_failed").Inc()
@@ -396,6 +398,7 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 		// itself does not participate in PKCE. session.SvrVerifier is set
 		// only when /authorize minted the pair (PKCE_REQUIRED=false AND
 		// client omitted code_challenge).
+		now := time.Now()
 		sc := sealedCode{
 			TokenID: uuid.New().String(),
 			// FamilyID is the refresh-rotation lineage seed. Minted
@@ -415,7 +418,8 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			Typ:           token.PurposeCode,
 			Audience:      audience,
 			Resource:      session.Resource,
-			ExpiresAt:     time.Now().Add(codeTTL),
+			IssuedAt:      now,
+			ExpiresAt:     now.Add(codeTTL),
 		}
 		if cbCfg.ForwardIdPToken {
 			sc.IdPRefreshToken = oauth2Token.RefreshToken

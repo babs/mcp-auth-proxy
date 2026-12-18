@@ -48,7 +48,7 @@ func cimdCacheServer(t *testing.T, cacheControl string, status int) (srv *httpte
 func newTestCIMDResolverAt(t *testing.T, srv *httptest.Server, now *time.Time) *CIMDResolver {
 	t.Helper()
 	return NewCIMDResolver(zap.NewNop(), config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, config.CIMDHostAllowlist{},
-		CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv), NowOverride: func() time.Time { return *now }})
+		CIMDResolverOptions{DialGuardOverride: allowLoopbackDial, TLSClientConfigOverride: trustTestServer(srv), NowOverride: func() time.Time { return *now }, ResolveHostOverride: "127.0.0.1"})
 }
 
 // MAP-002-AC11: a second Resolve within the TTL is served from the cache
@@ -299,5 +299,23 @@ func TestCIMDCache_EvictionAndExpiry(t *testing.T) {
 	}
 	if _, res := c.get("k1"); res != cimdCacheMiss {
 		t.Errorf("k1 after removal = %s, want miss", res)
+	}
+}
+
+func TestCIMDCache_PerHostCapPreventsGlobalThrashing(t *testing.T) {
+	c := newCIMDCache(nil)
+	legitKey := "https://claude.ai/oauth/client-metadata.json"
+	c.put(legitKey, &sealedClient{ID: legitKey}, time.Hour)
+
+	for i := range cimdCacheMaxEntries + 200 {
+		evilKey := "https://evil.example.com/c/" + strconv.Itoa(i)
+		c.put(evilKey, &sealedClient{ID: evilKey}, time.Hour)
+	}
+
+	if got := c.byHost["evil.example.com"]; got != cimdCacheMaxPerHost {
+		t.Errorf("evil host entries = %d, want %d", got, cimdCacheMaxPerHost)
+	}
+	if _, res := c.get(legitKey); res != cimdCacheHit {
+		t.Errorf("legitimate host entry evicted by single hostile domain: got %s, want hit", res)
 	}
 }

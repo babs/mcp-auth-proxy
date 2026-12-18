@@ -359,11 +359,11 @@ func writeCIMDError(w http.ResponseWriter, r *http.Request, result cimdResult) {
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "client metadata document is invalid", codeClientMetadataInvalid)
 	case cimdAuthMethodUnsupported:
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "private_key_jwt not supported, use none", codeClientMetadataInvalid)
-	case cimdSSRFBlocked:
-		writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "client_id host resolves to a non-public address", codeClientMetadataUnavailable)
 	case cimdTooLarge:
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "client metadata document exceeds the size cap", codeClientMetadataUnavailable)
 	default:
+		// Intentionally groups cimdSSRFBlocked with fetch/DNS errors so
+		// unauthenticated callers cannot distinguish internal DNS names from NXDOMAIN.
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "client metadata document could not be fetched", codeClientMetadataUnavailable)
 	}
 }

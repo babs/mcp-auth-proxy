@@ -3,6 +3,7 @@ package replay
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -324,5 +325,27 @@ func TestRedisStore_Release_BackendError(t *testing.T) {
 	mr.Close()
 	if err := s.Release(context.Background(), "refresh:A"); err == nil {
 		t.Fatal("release against a dead Redis must return an error")
+	}
+}
+
+func TestRedisStore_ClaimOrCheckFamily_ClockSkewBeyondGraceRevokes(t *testing.T) {
+	s, mr := newTestRedis(t, "")
+	ctx := context.Background()
+
+	// Prior claim stamped 30s ahead of this pod's wall clock (skew > 5s grace).
+	futureMs := time.Now().Add(30 * time.Second).UnixMilli()
+	if err := mr.Set("tid:skew", strconv.FormatInt(futureMs, 10)); err != nil {
+		t.Fatalf("miniredis Set: %v", err)
+	}
+
+	revoked, racing, claimed, err := s.ClaimOrCheckFamily(ctx, "fam:skew", "tid:skew", time.Minute, time.Hour, 5*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimOrCheckFamily: %v", err)
+	}
+	if racing || !claimed || revoked {
+		t.Fatalf("skew beyond grace: got revoked=%v racing=%v claimed=%v, want claimed=true only", revoked, racing, claimed)
+	}
+	if !mr.Exists("fam:skew") {
+		t.Error("skew beyond grace must revoke the family")
 	}
 }

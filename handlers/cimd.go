@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +42,9 @@ const (
 	// cimdMaxInFlight caps concurrent fetches: each holds a socket and a TLS
 	// session for up to cimdFetchTimeout, and every client_id is caller-chosen.
 	cimdMaxInFlight = 16
+	// cimdMaxPerHostInFlight caps concurrent fetches per exact hostname so one
+	// slow hostname cannot starve all 16 global fetch slots.
+	cimdMaxPerHostInFlight = 4
 )
 
 // cimdResult classifies a resolution for metrics.CIMDFetch and the
@@ -206,8 +210,14 @@ func validateCIMDClientID(clientID string) (*url.URL, *cimdError) {
 	}
 	// Same rule as CIMD_ALLOWED_HOSTS entries: a host that is not a hostname
 	// (`*.example.com`, `<b>x`) could otherwise match a glob or reach a log.
-	if err := config.CheckHostname(strings.ToLower(u.Hostname())); err != nil {
+	lowerHost := strings.ToLower(u.Hostname())
+	if err := config.CheckHostname(lowerHost); err != nil {
 		return invalid("host is not a hostname")
+	}
+	// Reject single-label names before lookup; DialContext also appends a
+	// trailing dot so K8s/OS search domains (ndots) are never applied.
+	if !strings.Contains(strings.TrimSuffix(lowerHost, "."), ".") {
+		return invalid("host must be a multi-label domain name")
 	}
 	// draft -02 §4: the fetched URL must be the client_id itself, and
 	// url.URL re-escapes a raw space or non-ASCII byte on the wire.
@@ -240,6 +250,8 @@ type CIMDResolver struct {
 	hosts         config.CIMDHostAllowlist
 	guard         func(netip.Addr) error
 	sem           chan struct{}
+	inFlightMu    sync.Mutex
+	inFlightHost  map[string]int
 	cache         *cimdCache
 }
 
@@ -255,6 +267,19 @@ type CIMDResolverOptions struct {
 	TLSClientConfigOverride *tls.Config
 	// NowOverride replaces time.Now for cache expiry.
 	NowOverride func() time.Time
+	// ResolveHostOverride redirects dial targets to a fixed test IP while
+	// still executing dialer.Control against that concrete address.
+	ResolveHostOverride string
+}
+
+func fqdnDialAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil && host != "" && !strings.HasSuffix(host, ".") {
+		if _, ipErr := netip.ParseAddr(host); ipErr != nil {
+			return net.JoinHostPort(host+".", port)
+		}
+	}
+	return addr
 }
 
 func NewCIMDResolver(logger *zap.Logger, extra config.RedirectAllowlist, allow config.WebRedirectAllowlist, hosts config.CIMDHostAllowlist, opts CIMDResolverOptions) *CIMDResolver {
@@ -265,6 +290,7 @@ func NewCIMDResolver(logger *zap.Logger, extra config.RedirectAllowlist, allow c
 		hosts:         hosts,
 		guard:         cimdRejectSpecialPurpose,
 		sem:           make(chan struct{}, cimdMaxInFlight),
+		inFlightHost:  make(map[string]int),
 		cache:         newCIMDCache(opts.NowOverride),
 	}
 	if opts.DialGuardOverride != nil {
@@ -285,13 +311,30 @@ func NewCIMDResolver(logger *zap.Logger, extra config.RedirectAllowlist, allow c
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	// No env proxy: the guard must see the real destination.
 	tr.Proxy = nil
-	tr.DialContext = dialer.DialContext
+	if opts.ResolveHostOverride != "" {
+		override := opts.ResolveHostOverride
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(override, port))
+		}
+	} else {
+		// Force FQDN resolution (trailing dot) for DNS hostnames so K8s/OS
+		// ndots search domains never expand e.g. redis.default -> .svc.cluster.local.
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, fqdnDialAddr(addr))
+		}
+	}
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if opts.TLSClientConfigOverride != nil {
 		tr.TLSClientConfig = opts.TLSClientConfigOverride
 	}
 	// Transport default is 10 MiB; a hostile host must not make the fetcher buffer that before the body cap applies.
 	tr.MaxResponseHeaderBytes = 16 << 10
+	// Avoid gzip decompression CPU/memory amplification on untrusted metadata responses (docs are <= 5 KiB).
+	tr.DisableCompression = true
 	r.client = &http.Client{
 		Transport: tr,
 		Timeout:   cimdFetchTimeout,
@@ -378,6 +421,23 @@ func (r *CIMDResolver) fetch(ctx context.Context, u *url.URL) ([]byte, time.Dura
 	fetchErr := func(desc string, err error) ([]byte, time.Duration, *cimdError) {
 		return nil, 0, &cimdError{Result: cimdFetchError, Desc: desc, Err: err}
 	}
+	hostKey := strings.ToLower(u.Hostname())
+	r.inFlightMu.Lock()
+	if r.inFlightHost[hostKey] >= cimdMaxPerHostInFlight {
+		r.inFlightMu.Unlock()
+		return fetchErr("client metadata fetch capacity exhausted", errCIMDCapacity)
+	}
+	r.inFlightHost[hostKey]++
+	r.inFlightMu.Unlock()
+	defer func() {
+		r.inFlightMu.Lock()
+		if r.inFlightHost[hostKey] <= 1 {
+			delete(r.inFlightHost, hostKey)
+		} else {
+			r.inFlightHost[hostKey]--
+		}
+		r.inFlightMu.Unlock()
+	}()
 	// Refuse rather than queue: a waiting caller would hold its own request slot too.
 	select {
 	case r.sem <- struct{}{}:
@@ -399,7 +459,7 @@ func (r *CIMDResolver) fetch(ctx context.Context, u *url.URL) ([]byte, time.Dura
 			err = ue.Err
 		}
 		if errors.Is(err, errCIMDBlockedAddress) {
-			return nil, 0, &cimdError{Result: cimdSSRFBlocked, Desc: "client_id host resolves to a non-public address", Err: err}
+			return nil, 0, &cimdError{Result: cimdSSRFBlocked, Desc: "client metadata document could not be fetched", Err: err}
 		}
 		return fetchErr("client metadata document could not be fetched", err)
 	}
