@@ -300,6 +300,25 @@ func TestToken_CIMDRefreshWithoutRedirectURIRefused(t *testing.T) {
 	}
 }
 
+func TestToken_CIMDRejectsClientAuthentication(t *testing.T) {
+	const clientID = "https://meta.example/client.json"
+	tm := newTestTokenManager(t)
+	for _, field := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+		t.Run(field, func(t *testing.T) {
+			for _, form := range []url.Values{
+				cimdCodeForm(t, tm, clientID, cimdAppRedirect),
+				refreshForm(clientID, sealSession(t, tm, clientID, 0)),
+			} {
+				form.Set(field, "synthetic")
+				rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{CIMDEnabled: true}, form)
+				if body := oauthErrorOf(t, rr); rr.Code != http.StatusBadRequest || body.Error != "invalid_client" {
+					t.Errorf("%s: got %d %+v, want 400 invalid_client", form.Get("grant_type"), rr.Code, body)
+				}
+			}
+		})
+	}
+}
+
 // /token binds a CIMD grant to the URL by string comparison, and refuses
 // the URL outright when CIMD is disabled.
 func TestToken_CIMDClientBinding(t *testing.T) {

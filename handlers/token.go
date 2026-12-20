@@ -164,6 +164,14 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 			return
 		}
 
+		// CIMD draft -03 §5: a client offering both none and private_key_jwt
+		// must not mistake an ignored assertion for successful authentication.
+		if isCIMDClientID(r.Form.Get("client_id")) && (r.Form.Has("client_assertion") ||
+			r.Form.Has("client_assertion_type") || r.Form.Has("client_secret")) {
+			writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "CIMD clients must omit client authentication parameters")
+			return
+		}
+
 		// RFC 8707 §2.2: `resource` MAY appear on a /token request; if
 		// present it MUST be validated. We are both AS and RS, so the
 		// only valid value is our own baseURL. Checked once here before
