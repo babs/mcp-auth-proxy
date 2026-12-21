@@ -166,7 +166,7 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 
 		// CIMD draft -03 §5: a client offering both none and private_key_jwt
 		// must not mistake an ignored assertion for successful authentication.
-		if isCIMDClientID(r.Form.Get("client_id")) && (r.Form.Has("client_assertion") ||
+		if cfg.CIMDEnabled && isCIMDClientID(r.Form.Get("client_id")) && (r.Form.Has("client_assertion") ||
 			r.Form.Has("client_assertion_type") || r.Form.Has("client_secret")) {
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_client", "CIMD clients must omit client authentication parameters")
 			return
