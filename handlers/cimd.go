@@ -235,7 +235,8 @@ type cimdDocument struct {
 	ClientID                string          `json:"client_id"`
 	ClientName              string          `json:"client_name"`
 	RedirectURIs            []string        `json:"redirect_uris"`
-	TokenEndpointAuthMethod string          `json:"token_endpoint_auth_method"`
+	TokenEndpointAuthMethod json.RawMessage `json:"token_endpoint_auth_method"`
+	AuthMethodsSupported    json.RawMessage `json:"token_endpoint_auth_methods_supported"`
 	GrantTypes              []string        `json:"grant_types"`
 	ClientSecret            json.RawMessage `json:"client_secret"`
 	ClientSecretExpiresAt   json.RawMessage `json:"client_secret_expires_at"`
@@ -499,12 +500,38 @@ func parseCIMDDocument(body []byte, clientID string, extra config.RedirectAllowl
 	if doc.ClientID != clientID {
 		return invalid("client metadata document client_id does not match the requested client_id", nil)
 	}
-	switch doc.TokenEndpointAuthMethod {
-	case "", "none":
-	case "private_key_jwt":
-		return nil, &cimdError{Result: cimdAuthMethodUnsupported, Desc: "private_key_jwt not supported, use none"}
-	default:
-		return invalid("client metadata document token_endpoint_auth_method must be none", nil)
+	// CIMD draft -03 §§4.1, 5: default to none only if both fields are absent.
+	// Explicit JSON null counts as absent; valid non-secret methods are
+	// accepted in the list, and only none is selected.
+	var method string
+	if cimdMemberPresent(doc.TokenEndpointAuthMethod) {
+		if err := json.Unmarshal(doc.TokenEndpointAuthMethod, &method); err != nil || !validCIMDAuthMethod(method) {
+			return invalid("invalid token_endpoint_auth_method", nil)
+		}
+	}
+	if cimdMemberPresent(doc.AuthMethodsSupported) {
+		var methods []string
+		if err := json.Unmarshal(doc.AuthMethodsSupported, &methods); err != nil || len(methods) == 0 {
+			return invalid("invalid token_endpoint_auth_methods_supported", nil)
+		}
+		for _, m := range methods {
+			if !validCIMDAuthMethod(m) {
+				return invalid("invalid token endpoint auth method", nil)
+			}
+		}
+		// A declared legacy preference must also be advertised, even when
+		// it names an alternative this server cannot use.
+		if method != "" && !slices.Contains(methods, method) {
+			return invalid("token_endpoint_auth_method must appear in token_endpoint_auth_methods_supported", nil)
+		}
+		if !slices.Contains(methods, "none") {
+			return nil, &cimdError{Result: cimdAuthMethodUnsupported, Desc: "private_key_jwt not supported, use none"}
+		}
+	} else if method != "" && method != "none" {
+		if method == "private_key_jwt" {
+			return nil, &cimdError{Result: cimdAuthMethodUnsupported, Desc: "private_key_jwt not supported, use none"}
+		}
+		return invalid("invalid token_endpoint_auth_method", nil)
 	}
 	if cimdMemberPresent(doc.ClientSecret) || cimdMemberPresent(doc.ClientSecretExpiresAt) {
 		return invalid("client metadata document must not carry a client_secret", nil)
@@ -537,6 +564,13 @@ func parseCIMDDocument(body []byte, clientID string, extra config.RedirectAllowl
 		}
 	}
 	return &doc, nil
+}
+
+// validCIMDAuthMethod reports whether m is a syntactically valid non-secret
+// token endpoint authentication method (shared secrets are forbidden in CIMD).
+// Keeping the empty check also catches a JSON null decoded into a []string.
+func validCIMDAuthMethod(m string) bool {
+	return m != "" && !strings.ContainsAny(m, " \t\r\n") && !strings.HasPrefix(m, "client_secret_")
 }
 
 // cimdMemberPresent reports a member that is present and not null.

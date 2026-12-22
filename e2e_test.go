@@ -1358,16 +1358,29 @@ func extractE2EMetaRefresh(t *testing.T, body string) string {
 // through the production router with the consent page on. The document
 // is fetched once, at /authorize; /token and the refresh never fetch.
 func TestE2E_CIMDClient(t *testing.T) {
+	runCIMDClientFlow(t, "none", nil)
+}
+
+func TestE2E_CIMDPublicMethodNegotiation(t *testing.T) {
+	runCIMDClientFlow(t, "private_key_jwt", []string{"none", "private_key_jwt"})
+}
+
+func runCIMDClientFlow(t *testing.T, preference string, methods []string) {
+	t.Helper()
 	const redirectURI = "https://agents.example.com/oauth/callback"
 	var hits atomic.Int32
 	var clientID string
 	doc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		metadata := map[string]any{
 			"client_id": clientID, "client_name": "CIMD e2e app", "redirect_uris": []string{redirectURI},
-			"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"},
-		})
+			"token_endpoint_auth_method": preference, "grant_types": []string{"authorization_code", "refresh_token"},
+		}
+		if methods != nil {
+			metadata["token_endpoint_auth_methods_supported"] = methods
+		}
+		_ = json.NewEncoder(w).Encode(metadata)
 	}))
 	defer doc.Close()
 	// A hostname, not the IP literal the server reports: an IP client_id
@@ -1435,6 +1448,10 @@ func TestE2E_CIMDClient(t *testing.T) {
 	_ = json.Unmarshal([]byte(body), &meta)
 	if status != http.StatusOK || meta["client_id_metadata_document_supported"] != true {
 		t.Fatalf("AS metadata = %d %s, want client_id_metadata_document_supported true", status, body)
+	}
+	advertised, ok := meta["token_endpoint_auth_methods_supported"].([]any)
+	if !ok || len(advertised) != 1 || advertised[0] != "none" {
+		t.Fatal("expected public-client authentication only")
 	}
 
 	params := url.Values{

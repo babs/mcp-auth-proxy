@@ -379,6 +379,7 @@ var descToCode = map[string]string{
 	"Register: redirect_uris is required and must not be empty":/* no code */ "",
 	"Register: request body exceeds the 1 MB cap":/* no code */ "",
 	"Register: unsupported token_endpoint_auth_method; only \"none\" is supported":/* no code */ "",
+	"Token: CIMD clients must omit client authentication parameters":/* no code */ "",
 	"Token: grant_type must be authorization_code or refresh_token":/* no code */ "",
 	"Token: malformed form body":/* no code */ "",
 	"Token: request body exceeds the 1 MB cap":/* no code */ "",

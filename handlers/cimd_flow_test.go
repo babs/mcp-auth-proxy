@@ -305,6 +305,44 @@ func TestToken_CIMDRefreshWithoutRedirectURIRefused(t *testing.T) {
 	}
 }
 
+func TestToken_CIMDRejectsClientAuthentication(t *testing.T) {
+	const clientID = "https://meta.example/client.json"
+	tm := newTestTokenManager(t)
+	rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{CIMDEnabled: true}, cimdCodeForm(t, tm, clientID, cimdAppRedirect))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("mint CIMD refresh fixture: want 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	rt, _ := openRefresh(t, tm, rr)
+
+	for _, field := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+		t.Run(field, func(t *testing.T) {
+			for _, form := range []url.Values{
+				cimdCodeForm(t, tm, clientID, cimdAppRedirect),
+				refreshForm(clientID, rt),
+			} {
+				form.Set(field, "synthetic")
+				rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{CIMDEnabled: true}, form)
+				if body := oauthErrorOf(t, rr); rr.Code != http.StatusBadRequest || body.Error != "invalid_client" {
+					t.Errorf("%s: got %d %+v, want 400 invalid_client", form.Get("grant_type"), rr.Code, body)
+				}
+			}
+		})
+	}
+
+	t.Run("cimd disabled", func(t *testing.T) {
+		for _, form := range []url.Values{
+			cimdCodeForm(t, tm, clientID, cimdAppRedirect),
+			refreshForm(clientID, rt),
+		} {
+			form.Set("client_assertion", "synthetic")
+			rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{}, form)
+			if body := oauthErrorOf(t, rr); rr.Code != http.StatusBadRequest || body.Error != "invalid_grant" || body.ErrorCode != codeClientIDUnknown {
+				t.Errorf("%s: got %d %+v, want 400 invalid_grant / %s", form.Get("grant_type"), rr.Code, body, codeClientIDUnknown)
+			}
+		}
+	})
+}
+
 // /token binds a CIMD grant to the URL by string comparison, and refuses
 // the URL outright when CIMD is disabled.
 func TestToken_CIMDClientBinding(t *testing.T) {
