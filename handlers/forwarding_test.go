@@ -81,8 +81,12 @@ func forwardingCallback(t *testing.T, tm *token.Manager, idpResponse map[string]
 		log = logger[0]
 	}
 	cbRR := httptest.NewRecorder()
+	cbReq := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+	for _, c := range rr.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
 	CallbackWithVerifyFunc(tm, log, testBaseURL, oauth2Cfg, verify, CallbackConfig{ForwardIdPToken: forward})(
-		cbRR, httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil))
+		cbRR, cbReq)
 	return cbRR
 }
 

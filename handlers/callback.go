@@ -62,8 +62,14 @@ func normalizeIdPError(s string) string {
 // later copied into a header or log line; tabs/other control bytes add
 // no value to a human-readable description.
 func sanitizeErrorDescription(s string) string {
-	if len(s) > 200 {
-		s = s[:200]
+	return printableASCII(s, 200)
+}
+
+// printableASCII clamps s to limit bytes and drops every byte outside
+// 0x20..0x7E.
+func printableASCII(s string, limit int) string {
+	if len(s) > limit {
+		s = s[:limit]
 	}
 	b := make([]byte, 0, len(s))
 	for i := range len(s) {
@@ -116,6 +122,24 @@ func CallbackWithVerifyFunc(tm *token.Manager, logger *zap.Logger, audience stri
 	return callbackHandler(tm, logger, audience, oauth2Cfg, verifyFunc, cbCfg)
 }
 
+// rejectForeignBrowser refuses a /callback from a browser other than the
+// one that approved the flow. Without it, whoever approved can hand the
+// IdP URL to a signed-in victim and collect the victim's code.
+func rejectForeignBrowser(w http.ResponseWriter, r *http.Request, logger *zap.Logger, audience string, session *sealedSession) bool {
+	name, _ := flowCookieConfig(audience)
+	ok, reason := consentCookieMatches(r, name, session.BrowserNonce)
+	if ok {
+		return false
+	}
+	metrics.AccessDenied.WithLabelValues("callback_csrf").Inc()
+	logger.Warn("callback_csrf_rejected",
+		zap.String("reason", reason),
+		zap.String("client_id", session.ClientID),
+	)
+	writeOAuthError(w, r, http.StatusForbidden, "invalid_request", "sign-in was started in another browser, or its session cookie is missing", codeCallbackCookieInvalid)
+	return true
+}
+
 func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oauth2Cfg *oauth2.Config, verify verifyIDTokenFunc, cbCfg CallbackConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -153,10 +177,8 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			// redirect_uri carrying `error=…`. Claiming here would
 			// burn the state on the first transient IdP error and
 			// force the user through full re-auth on the next legit
-			// retry. Trade-off accepted: a stolen state can replay
-			// the same error redirect, but the attacker gains
-			// nothing not already producible by sending the user a
-			// crafted /authorize URL.
+			// retry. Trade-off accepted: the browser that
+			// approved the flow can replay its own error redirect.
 			safeError := normalizeIdPError(idpError)
 			// `error_description` from a /callback hit is fully
 			// attacker-controlled — anyone can craft a /callback URL
@@ -179,6 +201,9 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 				idpSession.Typ == token.PurposeSession &&
 				idpSession.Audience == audience &&
 				time.Now().Before(idpSession.ExpiresAt) {
+				if rejectForeignBrowser(w, r, logger, audience, &idpSession) {
+					return
+				}
 				redirectAuthzError(w, r, idpSession.RedirectURI, idpSession.OriginalState, safeError, fixedDesc, audience)
 				return
 			}
@@ -214,6 +239,12 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			return
 		}
 
+		// Before the throttle and the claim, so a foreign browser can
+		// neither spend IdP quota nor burn the approver's state.
+		if rejectForeignBrowser(w, r, logger, audience, &session) {
+			return
+		}
+
 		// Outbound rate-limit (defense in depth). When a limiter is
 		// wired, fail fast with 503 if the bucket is empty rather
 		// than queueing. Queueing ties up proxy connection budget on
@@ -243,10 +274,8 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 		// BEFORE the upstream IdP exchange so a replayed /callback
 		// URL never fans out to the IdP. Same nil-store /
 		// ErrAlreadyClaimed / fail-closed-on-error policy as the
-		// /token code claim. Empty SessionID is the in-flight-rollout
-		// fallback (older binary sealed the session before this
-		// field existed).
-		if cbCfg.ReplayStore != nil && session.SessionID != "" {
+		// /token code claim.
+		if cbCfg.ReplayStore != nil {
 			remaining := max(time.Until(session.ExpiresAt), time.Second)
 			key := replay.NamespacedKey("callback_state", session.SessionID)
 			if err := cbCfg.ReplayStore.ClaimOnce(r.Context(), key, remaining); err != nil {
@@ -465,7 +494,8 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 		redirectParsed.RawFragment = ""
 		redirectURL := redirectParsed.String()
 
-		logger.Info("callback_success", zap.String("subject", claims.Sub))
+		logger.Info("callback_success", zap.String("subject", claims.Sub),
+			zap.String("client_id", session.ClientID), zap.String("redirect_uri", logRedirectURI(session.RedirectURI)))
 		http.Redirect(w, r, redirectURL, http.StatusFound)
 	}
 }

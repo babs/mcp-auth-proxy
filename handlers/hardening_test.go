@@ -130,6 +130,7 @@ func TestCallback_VerifyContextHasDeadline(t *testing.T) {
 	defer tokenSrv.Close()
 
 	session := sealedSession{
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.NewString(),
 		RedirectURI:   "https://app.example.com/cb",
 		CodeChallenge: ComputePKCEChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
@@ -158,6 +159,7 @@ func TestCallback_VerifyContextHasDeadline(t *testing.T) {
 	}
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/callback?code=abc&state="+url.QueryEscape(stateStr), nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, o2, verify, CallbackConfig{})(rr, req)
 

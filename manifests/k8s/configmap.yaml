@@ -70,7 +70,9 @@ data:
   # (RENDER_CONSENT_PAGE defaults to true). Uncomment the line below
   # ONLY if you must fall back to the legacy silent-redirect path —
   # acceptable only when every caller is non-interactive and
-  # known-trusted (CI rigs, fully-headless agents). Browser-driven
+  # known-trusted (CI rigs, fully-headless agents), and keeps cookies
+  # between /authorize and /callback. Startup logs a warning unless
+  # REDIRECT_URIS_ALLOWLIST is set. Browser-driven
   # MCP clients render the consent form correctly.
   # RENDER_CONSENT_PAGE: "false"
 
@@ -148,7 +150,8 @@ data:
   # Comma-separated http(s) redirect URIs /register accepts; once set, every
   # other https or loopback URI is refused (custom schemes stay under
   # REDIRECT_URIS_EXTRA). Exact match, scheme case-insensitive; loopback
-  # entries match any port and are written without one. /authorize and
+  # entries match any port and are written without one; one * in the path
+  # of another entry stands for part of one path segment. /authorize and
   # /token re-check it. Set only after every replica runs this release.
   # REDIRECT_URIS_ALLOWLIST: "https://agents.example.com/oauth/callback"
 

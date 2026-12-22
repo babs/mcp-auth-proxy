@@ -40,8 +40,9 @@ func notAllowlistedDenials() float64 {
 }
 
 // assertNotAllowlisted checks a refusal's body, its metric and its log
-// line; field/value names the endpoint-specific log field.
-func assertNotAllowlisted(t *testing.T, rr *httptest.ResponseRecorder, logs *observer.ObservedLogs, before float64, wantErr, wantDesc, field, value string) {
+// line; field/value names the endpoint-specific log field, uri the
+// refused redirect URI as logged.
+func assertNotAllowlisted(t *testing.T, rr *httptest.ResponseRecorder, logs *observer.ObservedLogs, before float64, wantErr, wantDesc, field, value, uri string) {
 	t.Helper()
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d: %s", rr.Code, rr.Body.String())
@@ -64,8 +65,8 @@ func assertNotAllowlisted(t *testing.T, rr *httptest.ResponseRecorder, logs *obs
 		t.Fatalf("want 1 denial log, got %d", len(entries))
 	}
 	fields := entries[0].ContextMap()
-	if fields["internal_id"] == "" || fields["internal_id"] == nil || fields["error"] == nil || fields[field] != value {
-		t.Errorf("denial log fields = %v, want internal_id, error, %s=%s", fields, field, value)
+	if fields["internal_id"] == "" || fields["internal_id"] == nil || fields["error"] == nil || fields[field] != value || fields["redirect_uri"] != uri {
+		t.Errorf("denial log fields = %v, want internal_id, error, %s=%s, redirect_uri=%s", fields, field, value, uri)
 	}
 }
 
@@ -79,6 +80,8 @@ func TestRegister_RedirectURIsAllowlist(t *testing.T) {
 		listed    = "https://allowed.example/cb"
 		loopback  = "http://127.0.0.1/cb"
 		both      = listed + "," + loopback
+		glob      = "https://shared.example/redirect/*-0a1b2c3d"
+		globbed   = "https://shared.example/redirect/app1-0a1b2c3d"
 		schemeErr = "redirect_uri must be http (loopback only), https, or a URI allowlisted by the operator"
 	)
 	for _, tc := range []struct {
@@ -104,6 +107,17 @@ func TestRegister_RedirectURIsAllowlist(t *testing.T) {
 		{"loopback not implicit once set", listed, "", []string{"http://127.0.0.1:49152/cb"}, notAllowlistedErr},
 		{"every URI must pass", both, "", []string{listed, "https://other.example/cb"}, notAllowlistedErr},
 		{"two listed URIs accepted", both, "", []string{listed, "http://127.0.0.1:1/cb"}, ""},
+		{"glob entry accepts a match", glob, "", []string{globbed}, ""},
+		{"glob entry next to exact ones", both + "," + glob, "", []string{listed, globbed}, ""},
+		{"glob entry: another suffix rejected", glob, "", []string{"https://shared.example/redirect/app1-0a1b2c3e"}, notAllowlistedErr},
+		{"glob entry: empty match rejected", glob, "", []string{"https://shared.example/redirect/-0a1b2c3d"}, notAllowlistedErr},
+		{"glob entry: literal * rejected", glob, "", []string{glob}, notAllowlistedErr},
+		{"glob entry: sub-path rejected", glob, "", []string{"https://shared.example/redirect/a/b-0a1b2c3d"}, notAllowlistedErr},
+		{"glob entry: encoded slash rejected", glob, "", []string{"https://shared.example/redirect/a%2Fb-0a1b2c3d"}, notAllowlistedErr},
+		{"glob entry: dot segment rejected", "https://shared.example/redirect/*", "", []string{"https://shared.example/redirect/.."}, notAllowlistedErr},
+		{"glob entry: added query rejected", glob, "", []string{globbed + "?x=1"}, notAllowlistedErr},
+		{"glob entry: neighbouring host rejected", glob, "", []string{"https://shared.example.evil.example/redirect/app1-0a1b2c3d"}, notAllowlistedErr},
+		{"glob entry: host in userinfo keeps its error", glob, "", []string{"https://shared.example@evil.example/redirect/app1-0a1b2c3d"}, "redirect_uri must not contain userinfo"},
 		// Custom schemes are judged by REDIRECT_URIS_EXTRA, never by this list.
 		{"custom scheme still under EXTRA", listed, "warp://*", []string{warpURI}, ""},
 		{"custom scheme without EXTRA still rejected", listed, "", []string{warpURI}, schemeErr},
@@ -274,7 +288,7 @@ func TestAuthorize_RedirectURIsAllowlistRecheck(t *testing.T) {
 				core, logs := observer.New(zap.WarnLevel)
 				cfg := AuthorizeConfig{PKCERequired: true, RenderConsentPage: consent, RedirectURIsAllowlist: mustWebAllowlist(t, "https://allowed.example/cb")}
 				rr := authorizeCustom(t, tm, zap.New(core), clientID, requested, true, cfg)
-				assertNotAllowlisted(t, rr, logs, before, "invalid_request", notAllowlistedErr, "scheme", "https")
+				assertNotAllowlisted(t, rr, logs, before, "invalid_request", notAllowlistedErr, "scheme", "https", requested)
 			})
 		}
 	}
@@ -288,12 +302,13 @@ func TestAuthorize_RedirectURIsAllowlistPasses(t *testing.T) {
 		name, registered, requested string
 	}{
 		{"listed https", "https://allowed.example/cb", "https://allowed.example/cb"},
+		{"glob entry", "https://shared.example/redirect/app1-0a1b2c3d", "https://shared.example/redirect/app1-0a1b2c3d"},
 		{"loopback on another port", "http://127.0.0.1:5000/cb", "http://127.0.0.1:6000/cb"},
 		{"custom scheme ignores the list", warpURI, warpURI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tm := newTestTokenManager(t)
-			allow := mustWebAllowlist(t, "https://allowed.example/cb,http://127.0.0.1/cb")
+			allow := mustWebAllowlist(t, "https://allowed.example/cb,http://127.0.0.1/cb,https://shared.example/redirect/*-0a1b2c3d")
 			extra := mustAllowlist(t, "warp://*")
 			clientID, _ := registerClientWith(t, tm, RegisterConfig{ClientTTL: DefaultClientTTL, RedirectURIsExtra: extra, RedirectURIsAllowlist: allow}, []string{tc.registered})
 			rr := authorizeCustom(t, tm, zap.NewNop(), clientID, tc.requested, true, AuthorizeConfig{PKCERequired: true, RedirectURIsExtra: extra, RedirectURIsAllowlist: allow})
@@ -365,7 +380,7 @@ func TestToken_RefreshJudgesSessionURI(t *testing.T) {
 		before := notAllowlistedDenials()
 		core, logs := observer.New(zap.WarnLevel)
 		rr := postGrant(t, tm, zap.New(core), store, onlyListed, form)
-		assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "refresh_token")
+		assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "refresh_token", unlisted)
 
 		rr = postGrant(t, tm, zap.NewNop(), store, TokenConfig{RedirectURIsAllowlist: mustWebAllowlist(t, listed+","+unlisted)}, form)
 		if rr.Code != http.StatusOK {
@@ -397,6 +412,133 @@ func TestToken_RefreshJudgesSessionURI(t *testing.T) {
 	})
 }
 
+// TestRedirectURIsAllowlist_GlobRecheck pins that /authorize and /token
+// judge a `*` entry as /register does: a registered URI the entry does
+// not match is refused at both, with the refused URI in the log.
+func TestRedirectURIsAllowlist_GlobRecheck(t *testing.T) {
+	const match, other = "https://shared.example/redirect/app1-0a1b2c3d", "https://shared.example/redirect/app1-0a1b2c3e"
+	allow := mustWebAllowlist(t, "https://shared.example/redirect/*-0a1b2c3d")
+	tm := newTestTokenManager(t)
+	encClientID, internalID := registerClient(t, tm, []string{match, other})
+
+	authz := AuthorizeConfig{PKCERequired: true, RedirectURIsAllowlist: allow}
+	if rr := authorizeCustom(t, tm, zap.NewNop(), encClientID, match, true, authz); rr.Code != http.StatusFound {
+		t.Fatalf("authorize match: want 302, got %d: %s", rr.Code, rr.Body.String())
+	}
+	before := notAllowlistedDenials()
+	core, logs := observer.New(zap.WarnLevel)
+	rr := authorizeCustom(t, tm, zap.New(core), encClientID, other, true, authz)
+	assertNotAllowlisted(t, rr, logs, before, "invalid_request", notAllowlistedErr, "scheme", "https", other)
+
+	tok := TokenConfig{RedirectURIsAllowlist: allow}
+	if rr := postGrant(t, tm, zap.NewNop(), nil, tok, refreshForm(encClientID, sealSession(t, tm, internalID, 1))); rr.Code != http.StatusOK {
+		t.Fatalf("refresh match: want 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	before = notAllowlistedDenials()
+	core, logs = observer.New(zap.WarnLevel)
+	rr = postGrant(t, tm, zap.New(core), nil, tok, refreshForm(encClientID, sealSession(t, tm, internalID, 2)))
+	assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "refresh_token", other)
+}
+
+// TestLogRedirectURI pins what a redirect URI leaves in a log line:
+// scheme, host and path, never the query values, fragment or userinfo,
+// a trailing "?" when a query was dropped, and only printable ASCII,
+// bounded.
+func TestLogRedirectURI(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://app.example/cb/x?code=secret#secret": "https://app.example/cb/x?",
+		"https://app.example/cb/x?":                   "https://app.example/cb/x?",
+		"https://app.example/cb/x#secret":             "https://app.example/cb/x",
+		"https://user:secret@app.example/cb":          "https://app.example/cb",
+		"HTTPS://App.Example:8443/a%2Fb":              "https://App.Example:8443/a%2Fb",
+		"http://127.0.0.1:49152/cb?x=secret":          "http://127.0.0.1:49152/cb?",
+		warpURI + "?x=secret":                         warpURI + "?",
+		"com.example.app:/cb?x=secret":                "com.example.app:/cb?",
+		"com.example.app:///cb?x=secret":              "com.example.app:///cb?",
+		"com.example.app:cb?x=secret":                 "com.example.app:cb?",
+		"https://café.example/cb":                     "https://caf%C3%A9.example/cb",
+		"https://caf.example/cb":                      "https://caf.example/cb",
+		"https://\u202eevil.example\u0085/c\u202eb":   "https://%E2%80%AEevil.example%C2%85/c%E2%80%AEb",
+		"":                                     "",
+		"/cb":                                  "",
+		"https://app.example/%zz":              "",
+		"https://app.example/cb\nforged_event": "",
+		"https://app.example/" + strings.Repeat("a", 600):          "https://app.example/" + strings.Repeat("a", 492),
+		"https://app.example/" + strings.Repeat("a", 492) + "?x=1": "https://app.example/" + strings.Repeat("a", 491) + "?",
+		"https://app.example/" + strings.Repeat("é", 100) + "?x=1": "https://app.example/" + strings.Repeat("%C3%A9", 81) + "%C3%A?",
+	} {
+		if got := logRedirectURI(raw); got != want {
+			t.Errorf("logRedirectURI(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// TestRedirectURIInSuccessLogs pins the redirect URI on the events an
+// operator builds REDIRECT_URIS_ALLOWLIST from: registration (every
+// declared URI) and refresh (the session's URI, or every registered one
+// for a token that records none), without the query.
+func TestRedirectURIInSuccessLogs(t *testing.T) {
+	const first, second = "https://app.example/cb?tenant=secret", "http://127.0.0.1:4000/cb"
+	tm := newTestTokenManager(t)
+	core, logs := observer.New(zap.InfoLevel)
+	rr := httptest.NewRecorder()
+	regCfg := RegisterConfig{ClientTTL: DefaultClientTTL, RedirectURIsExtra: mustAllowlist(t, "warp://*")}
+	Register(tm, zap.New(core), testBaseURL, regCfg)(rr, newRegisterRequest([]string{first, second, warpURI + "?k=secret"}))
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("register: want 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp registerResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var sc sealedClient
+	if err := tm.OpenJSON(resp.ClientID, &sc, token.PurposeClient); err != nil {
+		t.Fatalf("OpenJSON: %v", err)
+	}
+	const all = `["https://app.example/cb?","http://127.0.0.1:4000/cb","` + warpURI + `?"]`
+	seen := logs.TakeAll()
+	if len(seen) != 1 || seen[0].Message != "client_registered" || toString(seen[0].ContextMap()["redirect_uris"]) != all {
+		t.Errorf("registration logs = %v, want one client_registered with redirect_uris=%s", seen, all)
+	}
+	for _, grant := range []struct {
+		index int
+		want  string
+	}{
+		{2, `["http://127.0.0.1:4000/cb"]`},
+		{0, all},
+	} {
+		if rr := postGrant(t, tm, zap.New(core), nil, TokenConfig{RedirectURIsExtra: regCfg.RedirectURIsExtra}, refreshForm(resp.ClientID, sealSession(t, tm, sc.ID, grant.index))); rr.Code != http.StatusOK {
+			t.Fatalf("refresh: want 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		entries := logs.TakeAll()
+		seen = append(seen, entries...)
+		if len(entries) != 1 || entries[0].Message != "token_refreshed" || toString(entries[0].ContextMap()["redirect_uris"]) != grant.want {
+			t.Errorf("refresh logs for index %d = %v, want one token_refreshed with redirect_uris=%s", grant.index, entries, grant.want)
+		}
+	}
+	for _, entry := range seen {
+		if line := toString(entry.ContextMap()); strings.Contains(line, "secret") {
+			t.Errorf("%s carries a query: %s", entry.Message, line)
+		}
+	}
+}
+
+// TestCallback_SuccessLogsRedirectURI pins which client and redirect URI
+// a completed sign-in went to.
+func TestCallback_SuccessLogsRedirectURI(t *testing.T) {
+	tm := newTestTokenManager(t)
+	core, logs := observer.New(zap.InfoLevel)
+	rr := forwardingCallback(t, tm, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": "dummy"}, false, zap.New(core))
+	code := codeFromRedirect(t, tm, rr)
+	entries := logs.FilterMessage("callback_success").All()
+	if len(entries) != 1 {
+		t.Fatalf("want 1 callback_success, got %d", len(entries))
+	}
+	if fields := entries[0].ContextMap(); fields["redirect_uri"] != fwdRedirectURI || fields["client_id"] != code.ClientID || code.ClientID == "" {
+		t.Errorf("callback_success fields = %v, want redirect_uri=%s client_id=%s", fields, fwdRedirectURI, code.ClientID)
+	}
+}
+
 // TestToken_RefreshLegacyTokenNeedsEveryURI pins the fallback for refresh
 // tokens sealed before the session URI existed: every registered URI must
 // be admitted, http(s) by REDIRECT_URIS_ALLOWLIST and custom schemes by
@@ -425,6 +567,26 @@ func TestToken_RefreshLegacyTokenNeedsEveryURI(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rotations keep zero index", func(t *testing.T) {
+		tm := newTestTokenManager(t)
+		encClientID, internalID := registerClient(t, tm, []string{"https://second.example/cb", listed})
+		rt := sealSession(t, tm, internalID, 0)
+		for i := range 2 {
+			rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{}, refreshForm(encClientID, rt))
+			if rr.Code != http.StatusOK {
+				t.Fatalf("rotation %d: want 200, got %d: %s", i+1, rr.Code, rr.Body.String())
+			}
+			var sr sealedRefresh
+			rt, sr = openRefresh(t, tm, rr)
+			if sr.RedirectURIIndex != 0 || sr.RedirectURI != "" {
+				t.Fatalf("rotation %d: got index=%d uri=%q, want 0 and empty", i+1, sr.RedirectURIIndex, sr.RedirectURI)
+			}
+		}
+		rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{RedirectURIsAllowlist: mustWebAllowlist(t, listed)}, refreshForm(encClientID, rt))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("narrowed allowlist after 2 rotations: want 400, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
 }
 
 // TestToken_RefreshAllowlistPasses pins sessions that keep refreshing:
@@ -441,6 +603,7 @@ func TestToken_RefreshAllowlistPasses(t *testing.T) {
 		{"loopback registered with a port", "http://127.0.0.1/cb", 1, []string{"http://127.0.0.1:5000/cb"}},
 		{"custom-scheme session", "https://allowed.example/cb", 1, []string{warpURI}},
 		{"custom-scheme session, list unset", "", 1, []string{warpURI}},
+		{"glob entry", "https://shared.example/redirect/*-0a1b2c3d", 1, []string{"https://shared.example/redirect/app1-0a1b2c3d"}},
 		{"list unset", "", 1, []string{"https://second.example/cb"}},
 		{"list unset, unparsable legacy URI", "", 0, []string{"https://app.example.com/%zz"}},
 		{"list unset, no registered URI", "", 0, nil},
@@ -478,7 +641,7 @@ func TestToken_CodeJudgesItsRedirectURI(t *testing.T) {
 	before := notAllowlistedDenials()
 	core, logs := observer.New(zap.WarnLevel)
 	rr := postGrant(t, tm, zap.New(core), store, TokenConfig{RedirectURIsAllowlist: mustWebAllowlist(t, listed)}, form)
-	assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "authorization_code")
+	assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "authorization_code", unlisted)
 
 	rr = postGrant(t, tm, zap.NewNop(), store, TokenConfig{RedirectURIsAllowlist: mustWebAllowlist(t, unlisted)}, form)
 	if rr.Code != http.StatusOK {

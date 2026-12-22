@@ -80,6 +80,7 @@ const (
 	codeSessionAudienceMismatch = "session_audience_mismatch"
 	codeCallbackParamsMissing   = "callback_params_missing"
 	codeCallbackStateReplay     = "callback_state_replay"
+	codeCallbackCookieInvalid   = "callback_cookie_invalid"
 	codeIdPExchangeFailed       = "idp_exchange_failed"
 	codeIdPExchangeThrottled    = "idp_exchange_throttled"
 	codeReplayStoreUnavailable  = "replay_store_unavailable"
@@ -183,11 +184,13 @@ type sealedSession struct {
 	// SessionID is a per-session unique id used as the replay-store
 	// claim key at /callback so a captured `state` cannot be replayed
 	// against the IdP token endpoint (audit + outbound-fan-out
-	// defense). Empty on sessions sealed before this field existed —
-	// /callback then falls through to the prior stateless behavior.
+	// defense).
 	SessionID string `json:"sid,omitempty"`
-	Typ       string `json:"typ"`
-	Audience  string `json:"aud"`
+	// BrowserNonce is the digest of the flow cookie held by the browser
+	// that approved this flow. /callback refuses a session without one.
+	BrowserNonce string `json:"bn,omitempty"`
+	Typ          string `json:"typ"`
+	Audience     string `json:"aud"`
 	// Resource is the canonical RFC 8707 resource indicator the
 	// downstream tokens will be bound to. Captured at /authorize so
 	// the binding is fixed BEFORE the upstream IdP round trip — a
@@ -670,6 +673,39 @@ func registeredRedirectCheck(uri string, extra config.RedirectAllowlist, allow c
 		return errNotInWebAllowlist
 	}
 	return nil
+}
+
+// logRedirectURI renders a client-chosen redirect URI for a log line:
+// never its query values, fragment or userinfo, which may hold a secret.
+// A trailing "?" marks a dropped query and is preserved on truncation.
+func logRedirectURI(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	hadQuery := u.RawQuery != "" || u.ForceQuery
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	limit := config.MaxRedirectURILength
+	if hadQuery {
+		limit--
+	}
+	out := printableASCII(u.String(), limit)
+	if hadQuery {
+		return out + "?"
+	}
+	return out
+}
+
+func logRedirectURIs(uris []string) []string {
+	out := make([]string, len(uris))
+	for i, uri := range uris {
+		out[i] = logRedirectURI(uri)
+	}
+	return out
 }
 
 // isLoopback returns true if the URL targets a loopback address, which

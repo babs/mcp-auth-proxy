@@ -9,7 +9,7 @@ resources:
 
 images:
   - name: ghcr.io/babs/mcp-auth-proxy
-    newTag: 2.5.3
+    newTag: 2.6.0
 
 configMapGenerator:
   - name: mcp-auth-proxy-config

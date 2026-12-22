@@ -278,7 +278,7 @@ func TestToken_CIMDRefreshRecheck(t *testing.T) {
 	before := notAllowlistedDenials()
 	core, logs := observer.New(zap.WarnLevel)
 	rr = postGrant(t, tm, zap.New(core), store, narrowed, refreshForm(clientID, rt))
-	assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "refresh_token")
+	assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", "refresh_token", cimdAppRedirect)
 
 	rr = postGrant(t, tm, zap.NewNop(), store, admits, refreshForm(clientID, rt))
 	if rr.Code != http.StatusOK {
@@ -294,9 +294,14 @@ func TestToken_CIMDRefreshRecheck(t *testing.T) {
 func TestToken_CIMDRefreshWithoutRedirectURIRefused(t *testing.T) {
 	const clientID = "https://meta.example/client.json"
 	tm := newTestTokenManager(t)
-	rr := postGrant(t, tm, zap.NewNop(), nil, TokenConfig{CIMDEnabled: true}, refreshForm(clientID, sealSession(t, tm, clientID, 0)))
+	core, logs := observer.New(zap.WarnLevel)
+	rr := postGrant(t, tm, zap.New(core), nil, TokenConfig{CIMDEnabled: true}, refreshForm(clientID, sealSession(t, tm, clientID, 0)))
 	if body := oauthErrorOf(t, rr); rr.Code != http.StatusBadRequest || body.Error != "invalid_grant" || body.ErrorCode != codeRedirectURIMismatch {
 		t.Fatalf("got %d %+v, want 400 invalid_grant / %s", rr.Code, body, codeRedirectURIMismatch)
+	}
+	entries := logs.FilterMessage("access_denied_redirect_uri_not_allowlisted").All()
+	if len(entries) != 1 || entries[0].ContextMap()["redirect_uri"] != "" {
+		t.Errorf("denial log = %v, want one access_denied_redirect_uri_not_allowlisted with empty redirect_uri", entries)
 	}
 }
 

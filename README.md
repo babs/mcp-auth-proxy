@@ -263,6 +263,8 @@ To dedicate a deployment to known clients, `REDIRECT_URIS_ALLOWLIST`
 narrows the `https` and loopback `http` redirect URIs `/register`
 accepts to the listed ones, e.g.
 `REDIRECT_URIS_ALLOWLIST=https://agents.example.com/oauth/callback`.
+An entry may hold one `*` in its path, for callback URLs that differ by
+one path segment (`https://shared.example/redirect/*-0a1b2c3d`).
 `/authorize` and `/token` re-check it, so narrowing the list also ends,
 within the 1h access-token lifetime, the sessions obtained through a URI
 it no longer admits.

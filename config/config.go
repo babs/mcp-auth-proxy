@@ -113,7 +113,8 @@ type Config struct {
 	// an active IdP session = a token issued without the user ever
 	// seeing the proxy. Set RENDER_CONSENT_PAGE=false to fall back
 	// to the legacy silent-redirect path; only do that when every
-	// caller is non-interactive and known-trusted.
+	// caller is non-interactive and known-trusted. Startup logs a
+	// warning when REDIRECT_URIS_ALLOWLIST is empty.
 	// env: RENDER_CONSENT_PAGE.
 	RenderConsentPage bool
 	// MCPLogBodyMax is the max bytes buffered per request for JSON-RPC method
@@ -239,7 +240,8 @@ type Config struct {
 	// /register, /authorize and /token accept to the listed ones (loopback
 	// entries match any port, RFC 8252 §7.3). Custom schemes stay under
 	// RedirectURIsExtra. env: REDIRECT_URIS_ALLOWLIST, comma-separated
-	// exact URIs.
+	// URIs accepted by ParseWebRedirectAllowlist (exact, or with one * in
+	// a non-loopback path).
 	RedirectURIsAllowlist WebRedirectAllowlist
 	// CIMDAllowedHosts, when set, limits the hosts an https URL client_id
 	// may name (Client ID Metadata Documents, draft -02 §8.9). Empty =
@@ -816,6 +818,16 @@ func (c *Config) ForwardingScopeWarning() string {
 	return "UPSTREAM_FORWARD_IDP_TOKEN=true with OIDC_EXTRA_SCOPES empty: the IdP access token is issued for the IdP's default audience; add the upstream API scope (and offline_access where the IdP requires it for a refresh token)"
 }
 
+// SilentConsentWarning reports when RENDER_CONSENT_PAGE=false is paired
+// with an empty REDIRECT_URIS_ALLOWLIST: callback browser binding alone
+// cannot stop an unlisted client from collecting codes silently.
+func (c *Config) SilentConsentWarning() string {
+	if c.RenderConsentPage || len(c.RedirectURIsAllowlist.entries) > 0 {
+		return ""
+	}
+	return "RENDER_CONSENT_PAGE=false without REDIRECT_URIS_ALLOWLIST: callback browser binding alone does not prevent silent authorization to untrusted clients; enable RENDER_CONSENT_PAGE or configure REDIRECT_URIS_ALLOWLIST"
+}
+
 // parseExtraScopes splits OIDC_EXTRA_SCOPES on whitespace, drops
 // duplicates and base scopes, and rejects anything that is not an
 // RFC 6749 §3.3 scope-token — a quote or backslash would otherwise
@@ -1102,6 +1114,34 @@ type WebRedirectAllowlist struct {
 	// loopback holds the loopback entries again, so a loopback request
 	// runs the relaxed rule against those only.
 	loopback []string
+	// globs holds the `*` entries again, cut for matching.
+	globs []webRedirectGlob
+}
+
+// webRedirectGlob is an entry cut at its `*`.
+type webRedirectGlob struct{ prefix, suffix string }
+
+// matches reports whether raw is the entry with its `*` replaced by one or
+// more RFC 3986 §2.3 unreserved characters, which cannot leave the segment.
+func (g webRedirectGlob) matches(raw string) bool {
+	if len(raw) <= len(g.prefix)+len(g.suffix) || !strings.HasPrefix(raw, g.prefix) || !strings.HasSuffix(raw, g.suffix) {
+		return false
+	}
+	mid := raw[len(g.prefix) : len(raw)-len(g.suffix)]
+	// Dots alone could complete a dot segment, which resolves to another path.
+	if mid == "." || mid == ".." {
+		return false
+	}
+	for i := range len(mid) {
+		if !isUnreserved(mid[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isUnreserved(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
 }
 
 // Entries returns the validated entries (scheme lower-cased), for
@@ -1112,9 +1152,9 @@ func (a WebRedirectAllowlist) Entries() []string {
 
 // Allows reports whether the list admits the http(s) redirect URI raw:
 // always when the list is empty; otherwise when raw equals an entry
-// (scheme case-insensitive) or, for a loopback raw only, when
-// loopbackMatch(raw, entry) holds — the caller passes the loopback rule
-// /authorize applies to registered URIs.
+// (scheme case-insensitive), matches a `*` entry or, for a loopback raw
+// only, when loopbackMatch(raw, entry) holds — the caller passes the
+// loopback rule /authorize applies to registered URIs.
 func (a WebRedirectAllowlist) Allows(raw string, loopbackMatch func(requested, entry string) bool) bool {
 	if len(a.entries) == 0 {
 		return true
@@ -1124,14 +1164,19 @@ func (a WebRedirectAllowlist) Allows(raw string, loopbackMatch func(requested, e
 		return false
 	}
 	raw = lowerScheme(raw, u)
-	if slices.Contains(a.entries, raw) {
+	// `*` entries sit in entries too: a literal `*` must not equal one.
+	if !strings.Contains(raw, "*") && slices.Contains(a.entries, raw) {
+		return true
+	}
+	if slices.ContainsFunc(a.globs, func(g webRedirectGlob) bool { return g.matches(raw) }) {
 		return true
 	}
 	return IsLoopbackHost(u.Hostname()) && slices.ContainsFunc(a.loopback, func(e string) bool { return loopbackMatch(raw, e) })
 }
 
 // ParseWebRedirectAllowlist parses REDIRECT_URIS_ALLOWLIST:
-// comma-separated exact http(s) URIs, each one /register would accept.
+// comma-separated http(s) URIs, each one /register would accept, exact
+// or with one `*` in the path (see webRedirectGlob.matches).
 func ParseWebRedirectAllowlist(raw string) (WebRedirectAllowlist, error) {
 	var a WebRedirectAllowlist
 	for _, e := range strings.Split(raw, ",") {
@@ -1150,6 +1195,9 @@ func ParseWebRedirectAllowlist(raw string) (WebRedirectAllowlist, error) {
 		if loopback {
 			a.loopback = append(a.loopback, norm)
 		}
+		if prefix, suffix, glob := strings.Cut(norm, "*"); glob {
+			a.globs = append(a.globs, webRedirectGlob{prefix, suffix})
+		}
 	}
 	return a, nil
 }
@@ -1157,10 +1205,20 @@ func ParseWebRedirectAllowlist(raw string) (WebRedirectAllowlist, error) {
 // checkWebRedirectEntry returns e with its scheme lower-cased and
 // whether it is a loopback entry, or why it cannot be an entry.
 func checkWebRedirectEntry(e string) (string, bool, error) {
-	if strings.Contains(e, "*") {
-		return "", false, errors.New("wildcards are not supported; list each redirect URI")
+	glob := strings.Contains(e, "*")
+	if glob {
+		if strings.Count(e, "*") > 1 {
+			return "", false, errors.New("only one * is supported per entry")
+		}
+		if scheme, rest, ok := strings.Cut(e, "://"); ok {
+			if authority, _, _ := strings.Cut(rest, "/"); strings.Contains(scheme+authority, "*") {
+				return "", false, errors.New("* is only supported in the path")
+			}
+		}
 	}
-	u, err := CheckRedirectShape(e)
+	// A `*` entry is judged as a URI it matches; x cannot complete a
+	// percent-escape, so a `*` never sits inside one.
+	u, err := CheckRedirectShape(strings.Replace(e, "*", "x", 1))
 	if err != nil {
 		return "", false, err
 	}
@@ -1174,6 +1232,11 @@ func checkWebRedirectEntry(e string) (string, bool, error) {
 	// would read as a restriction that does not exist.
 	case loopback && u.Port() != "":
 		return "", false, errors.New("loopback entries match any port; drop the port")
+	case glob && loopback:
+		return "", false, errors.New("* is not supported in a loopback entry")
+	// With no query and no fragment, a `*` past the authority is in the path.
+	case glob && (u.RawQuery != "" || u.ForceQuery):
+		return "", false, errors.New("* is not supported in an entry with a query")
 	}
 	return lowerScheme(e, u), loopback, nil
 }

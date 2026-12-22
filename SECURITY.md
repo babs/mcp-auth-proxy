@@ -55,8 +55,15 @@ on `master`. Older versions do not receive backports.
 
 The container images at
 `ghcr.io/babs/mcp-auth-proxy` follow the same support window. When a
-security fix lands, we publish a new patch tag (`v2.x.y`) and update
+security fix lands, we publish a new release tag (`v2.x.y`) and update
 the `:2` and `:2.x` floating tags.
+
+Minor and patch releases preserve supported startup configurations (except
+when a release extends the denied custom-scheme list for
+`REDIRECT_URIS_EXTRA`). Security fixes may reject requests that fail newly
+enforced security checks (such as cookie-less or cross-browser OAuth flows);
+incompatible changes to documented public APIs or startup configurations
+require a new major version.
 
 ## Coordinated disclosure timeline
 
@@ -68,7 +75,7 @@ acknowledge the report:
 - **Day 7–60** — fix developed in a private branch or security
   advisory fork; reviewed; tests added under `handlers/*_test.go`,
   `replay/*_test.go`, or a new e2e case.
-- **Day 60–90** — coordinated release: patch tag, image rebuild,
+- **Day 60–90** — coordinated release: release tag, image rebuild,
   public advisory, credit, optional CVE.
 
 We are willing to extend the window if a fix requires upstream

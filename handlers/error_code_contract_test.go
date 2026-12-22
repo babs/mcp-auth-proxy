@@ -40,6 +40,7 @@ func TestErrorCodeValues_ArePinned(t *testing.T) {
 		codeSessionAudienceMismatch:      "session_audience_mismatch",
 		codeCallbackParamsMissing:        "callback_params_missing",
 		codeCallbackStateReplay:          "callback_state_replay",
+		codeCallbackCookieInvalid:        "callback_cookie_invalid",
 		codeIdPExchangeFailed:            "idp_exchange_failed",
 		codeIdPExchangeThrottled:         "idp_exchange_throttled",
 		codeReplayStoreUnavailable:       "replay_store_unavailable",
@@ -235,6 +236,9 @@ func TestBrowserCallSites_EmitDocumentedErrorCode(t *testing.T) {
 		{"callback_session_unknown", callbackH,
 			httptest.NewRequest(http.MethodGet, "/callback?code=x&state=bogus", nil),
 			codeSessionUnknown, hintRestart},
+		{"callback_cookie_invalid", callbackH,
+			httptest.NewRequest(http.MethodGet, "/callback?code=x&state="+url.QueryEscape(mintCallbackSession(t, tm, "sid")), nil),
+			codeCallbackCookieInvalid, hintConsentCookie},
 	}
 
 	for _, tc := range cases {
@@ -361,6 +365,7 @@ var descToCode = map[string]string{
 	"Consent: consent token is required":                                                                   codeConsentTokenMissing,
 	"Consent: cross-origin consent submission is not allowed":                                              codeConsentOriginMismatch,
 	"Consent: consent session cookie is missing or does not match":                                         codeConsentCookieInvalid,
+	"rejectForeignBrowser: sign-in was started in another browser, or its session cookie is missing":       codeCallbackCookieInvalid,
 	"Consent: malformed form body":                                                                         codeConsentFormMalformed,
 	"Consent: replay store unavailable":                                                                    codeReplayStoreUnavailable,
 	"Consent: request body exceeds the 1 MB cap":                                                           codeConsentBodyTooLarge,

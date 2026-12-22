@@ -261,7 +261,7 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 
 	// Before the single-use claim below, so a refused code burns nothing.
 	if cause := registeredRedirectCheck(code.RedirectURI, cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist); cause != nil {
-		denyGrantNotAllowlisted(w, r, logger, client, "authorization_code", cause)
+		denyGrantNotAllowlisted(w, r, logger, client, "authorization_code", code.RedirectURI, cause)
 		return
 	}
 
@@ -523,8 +523,8 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 	}
 
 	// Before the family claim, so a refused refresh burns nothing.
-	if cause := refreshRedirectCheck(&refresh, client, cfg); cause != nil {
-		denyGrantNotAllowlisted(w, r, logger, client, "refresh_token", cause)
+	if refused, cause := refreshRedirectCheck(&refresh, client, cfg); cause != nil {
+		denyGrantNotAllowlisted(w, r, logger, client, "refresh_token", refused, cause)
 		return
 	}
 
@@ -680,7 +680,8 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 	}
 
 	metrics.TokensIssued.WithLabelValues("refresh_token").Inc()
-	logger.Info("token_refreshed", zap.String("subject", refresh.Subject), zap.String("client_id", client.ID))
+	logger.Info("token_refreshed", zap.String("subject", refresh.Subject), zap.String("client_id", client.ID),
+		zap.Strings("redirect_uris", logRedirectURIs(refreshRedirectURIs(&refresh, client))))
 
 	// RFC 6749 §5.1: token responses must not be cached. Pragma is HTTP/1.0
 	// legacy but still explicitly required by the spec.
@@ -762,30 +763,37 @@ func sealRefreshToken(tm *token.Manager, forward bool, sr sealedRefresh) (string
 // Document session's refresh token carries no redirect URI.
 var errCIMDRefreshNoRedirect = errors.New("refresh token carries no redirect URI")
 
-// refreshRedirectCheck judges the registered redirect URI the session's
-// code was issued for. A refresh token without that index (sealed before
-// it existed, or rotated by such a release) passes only if every
-// registered URI is still admitted: one listed sibling must not keep
-// alive a session obtained through an unlisted URI.
-func refreshRedirectCheck(refresh *sealedRefresh, client *sealedClient, cfg TokenConfig) error {
+// refreshRedirectURIs returns the redirect URI the session's code was
+// issued for, or every registered URI when the token records none.
+func refreshRedirectURIs(refresh *sealedRefresh, client *sealedClient) []string {
 	if refresh.RedirectURI != "" {
-		return registeredRedirectCheck(refresh.RedirectURI, cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist)
+		return []string{refresh.RedirectURI}
 	}
-	// A CIMD client has no registered list at /token, so the fallbacks
-	// below would pass vacuously: the URI is sealed at redemption, and
-	// its absence is a defect to refuse, not a legacy token to admit.
 	if isCIMDClientID(client.ID) {
-		return errCIMDRefreshNoRedirect
+		return nil
 	}
 	if i := refresh.RedirectURIIndex; i >= 1 && i <= len(client.RedirectURIs) {
-		return registeredRedirectCheck(client.RedirectURIs[i-1], cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist)
+		return client.RedirectURIs[i-1 : i]
 	}
-	for _, uri := range client.RedirectURIs {
+	return client.RedirectURIs
+}
+
+// refreshRedirectCheck returns the first of refreshRedirectURIs the lists
+// no longer admit, and why: a listed sibling must not keep alive a session
+// obtained through an unlisted URI.
+func refreshRedirectCheck(refresh *sealedRefresh, client *sealedClient, cfg TokenConfig) (string, error) {
+	// A CIMD client has no registered list at /token, so an empty set
+	// would pass vacuously: the URI is sealed at redemption, and its
+	// absence is a defect to refuse, not a legacy token to admit.
+	if refresh.RedirectURI == "" && isCIMDClientID(client.ID) {
+		return "", errCIMDRefreshNoRedirect
+	}
+	for _, uri := range refreshRedirectURIs(refresh, client) {
 		if err := registeredRedirectCheck(uri, cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist); err != nil {
-			return err
+			return uri, err
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // cimdRefreshRedirectURI is the redirect URI a refresh token must carry:
@@ -800,9 +808,10 @@ func cimdRefreshRedirectURI(clientID, redirectURI string) string {
 
 // denyGrantNotAllowlisted refuses a grant the operator's redirect lists
 // no longer admit; same reason and error_code as the /authorize re-check.
-func denyGrantNotAllowlisted(w http.ResponseWriter, r *http.Request, logger *zap.Logger, client *sealedClient, grantType string, cause error) {
+func denyGrantNotAllowlisted(w http.ResponseWriter, r *http.Request, logger *zap.Logger, client *sealedClient, grantType, refused string, cause error) {
 	recordClientDenial(logger, "redirect_uri_not_allowlisted",
-		zap.String("internal_id", client.ID), zap.Error(cause), zap.String("grant_type", grantType))
+		zap.String("internal_id", client.ID), zap.Error(cause), zap.String("grant_type", grantType),
+		zap.String("redirect_uri", logRedirectURI(refused)))
 	writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "client redirect_uri is no longer allowlisted by the operator", codeRedirectURIMismatch)
 }
 

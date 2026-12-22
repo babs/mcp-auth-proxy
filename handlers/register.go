@@ -192,7 +192,8 @@ func Register(tm *token.Manager, logger *zap.Logger, audience string, regCfg Reg
 		}
 
 		metrics.ClientsRegistered.Inc()
-		logger.Info("client_registered", zap.String("internal_id", sc.ID), zap.String("client_name", req.ClientName))
+		logger.Info("client_registered", zap.String("internal_id", sc.ID), zap.String("client_name", req.ClientName),
+			zap.Strings("redirect_uris", logRedirectURIs(req.RedirectURIs)))
 
 		// RFC 7591 examples mark client information responses non-cacheable.
 		// Our client_id is a bearer-like registration handle (7d default

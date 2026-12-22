@@ -59,7 +59,12 @@ stays clean.
    when they are present.
 3. If you must roll back the consent step (e.g., a
    non-interactive client suite is broken), set
-   `RENDER_CONSENT_PAGE=false` and roll the deployment.
+   `RENDER_CONSENT_PAGE=false` and roll the deployment. Set
+   `REDIRECT_URIS_ALLOWLIST` to the redirect URIs of your clients;
+   without it, startup logs
+   `render_consent_page_disabled_without_allowlist` because callback
+   browser binding alone cannot stop an unlisted client from collecting
+   codes silently.
    Existing consent tokens age out within their 5-minute TTL;
    in-flight `/authorize` requests already on the silent path
    are unaffected.

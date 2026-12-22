@@ -33,6 +33,8 @@ const (
 	upstreamResponseHeaderTimeout = 30 * time.Second
 )
 
+var headerSepReplacer = strings.NewReplacer("_", "-", ".", "-")
+
 // sanitizeRequestHeaders strips inbound headers that must not reach the
 // upstream: forwarding/IP headers that could spoof client identity at the
 // upstream ACL layer, the MCP client's bearer credential, and any X-User-*
@@ -44,31 +46,32 @@ const (
 // accidentally deleted. Also called on every redirect hop to prevent
 // smuggling across path transitions (H2, H9).
 func sanitizeRequestHeaders(req *http.Request) {
-	for _, h := range []string{
-		"Authorization",
-		"Cookie",
-		"Proxy-Authorization",
-		"X-Forwarded-For",
-		"X-Forwarded-Host",
-		"X-Forwarded-Proto",
-		"X-Forwarded-Port",
-		"Forwarded",
-		"X-Real-IP",
-		"True-Client-IP",
-		"X-Original-URI",
-		"X-Original-Host",
-	} {
-		req.Header.Del(h)
-	}
-	// Delete any X-User-* the caller injected — including non-standard ones
-	// not in the explicit list above (e.g. X-User-Admin). Keys are already in
-	// canonical form (textproto.CanonicalMIMEHeaderKey), so the prefix check
-	// is correct without further normalisation.
 	for k := range req.Header {
-		if strings.HasPrefix(k, "X-User-") {
+		// Some CGI/WSGI upstreams fold "-" and "_" (and PHP's built-in
+		// server also folds ".") into one variable, so X_User_Sub or
+		// X.User.Sub can reach the application as X-User-Sub.
+		name := http.CanonicalHeaderKey(headerSepReplacer.Replace(k))
+		// The whole X-User-* family, including names the proxy never sets.
+		if _, reserved := strippedRequestHeaders[name]; reserved || strings.HasPrefix(name, "X-User-") {
 			delete(req.Header, k)
 		}
 	}
+}
+
+// strippedRequestHeaders is keyed in canonical form.
+var strippedRequestHeaders = map[string]struct{}{
+	"Authorization":       {},
+	"Cookie":              {},
+	"Proxy-Authorization": {},
+	"X-Forwarded-For":     {},
+	"X-Forwarded-Host":    {},
+	"X-Forwarded-Proto":   {},
+	"X-Forwarded-Port":    {},
+	"Forwarded":           {},
+	"X-Real-Ip":           {},
+	"True-Client-Ip":      {},
+	"X-Original-Uri":      {},
+	"X-Original-Host":     {},
 }
 
 // injectIdentityHeaders sets the proxy-owned X-User-* headers from the
@@ -501,13 +504,13 @@ func rewriteDiscoverFailure(resp *http.Response) {
 	resp.Body = io.NopCloser(strings.NewReader(discoverFallbackBody))
 }
 
-// consentCookieNames mirrors handlers.ConsentCookieNameHTTPS / HTTP so
-// an upstream MCP backend sharing this origin cannot fixate or clobber
-// the proxy's consent CSRF cookie via Set-Cookie.
-var consentCookieNames = []string{"__Host-mcp_consent", "mcp_consent"}
+// consentCookieNames mirrors handlers.ConsentCookieName* and FlowCookieName*
+// so an upstream MCP backend sharing this origin cannot fixate or clobber
+// the proxy's browser-binding cookies via Set-Cookie.
+var consentCookieNames = []string{"__Host-mcp_consent", "mcp_consent", "__Host-mcp_flow", "mcp_flow"}
 
 // stripConsentCookies drops any upstream Set-Cookie targeting the
-// proxy's consent CSRF cookies while leaving unrelated upstream cookies
+// proxy's browser-binding cookies while leaving unrelated upstream cookies
 // intact.
 func stripConsentCookies(h http.Header) {
 	raw := h.Values("Set-Cookie")

@@ -244,6 +244,7 @@ var codeHints = map[string]string{
 	codeConsentTokenAudienceMismatch: hintRestart,
 	codeConsentOriginMismatch:        hintRestart,
 	codeConsentCookieInvalid:         hintConsentCookie,
+	codeCallbackCookieInvalid:        hintConsentCookie,
 	// POST /consent request-shape rejections: a restarted flow produces
 	// a fresh well-formed submit, so none of these needs an operator.
 	codeConsentQueryParamsForbidden: hintRestart,

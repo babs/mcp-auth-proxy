@@ -100,6 +100,9 @@ jobs:
       - name: fuzz Validate (20s)
         run: go test -run=^$ -fuzz=FuzzValidate -fuzztime=20s ./token/
 
+      - name: fuzz WebRedirectGlob (20s)
+        run: go test -run=^$ -fuzz=FuzzWebRedirectGlob -fuzztime=20s ./config/
+
   keycloak-e2e:
     name: keycloak-e2e
     runs-on: ubuntu-latest

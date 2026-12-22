@@ -249,6 +249,9 @@ func TestH3_CallbackRejectsNonceMismatch(t *testing.T) {
 
 	cbReq := httptest.NewRequest(http.MethodGet,
 		"/callback?code=fake&state="+url.QueryEscape(state), nil)
+	for _, c := range rr.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
 	cbRR := httptest.NewRecorder()
 	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{})(cbRR, cbReq)
 
@@ -679,6 +682,9 @@ func TestCallback_RejectsGroupWithInvalidChars(t *testing.T) {
 
 			cbReq := httptest.NewRequest(http.MethodGet,
 				"/callback?code=fake&state="+url.QueryEscape(state), nil)
+			for _, c := range rr.Result().Cookies() {
+				cbReq.AddCookie(c)
+			}
 			cbRR := httptest.NewRecorder()
 			CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc,
 				CallbackConfig{GroupsClaim: "groups"})(cbRR, cbReq)

@@ -229,12 +229,14 @@ func TestRedirectPolicyWiring(t *testing.T) {
 }
 
 // TestProxyConsentCookieNames_MatchHandlers pins that proxy.Handler
-// strips the exact cookie names handlers.Consent uses, so renaming one
+// strips the exact browser-binding cookie names handlers uses, so renaming one
 // without updating the other fails here.
 func TestProxyConsentCookieNames_MatchHandlers(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Add("Set-Cookie", handlers.ConsentCookieNameHTTPS+"=forged; Path=/; Secure")
 		w.Header().Add("Set-Cookie", handlers.ConsentCookieNameHTTP+"=forged; Path=/")
+		w.Header().Add("Set-Cookie", handlers.FlowCookieNameHTTPS+"=forged; Path=/; Secure")
+		w.Header().Add("Set-Cookie", handlers.FlowCookieNameHTTP+"=forged; Path=/")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()

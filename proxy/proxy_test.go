@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -279,6 +280,17 @@ func TestDirector_StripsForwardingHeaders(t *testing.T) {
 	req.Header.Set("Forwarded", "for=1.2.3.4")
 	req.Header.Set("True-Client-IP", "9.10.11.12")
 	req.Header.Set("X-User-Admin", "true") // non-standard X-User-* must be stripped
+	// Some CGI/WSGI upstreams fold "-" and "_" (and PHP's built-in server also folds ".").
+	variants := []string{
+		"X_user_sub", "X-User_groups", "X_User-Admin", "X_forwarded_for", "Proxy_authorization", "X_real_ip",
+		"X.User.Sub", "X.user.groups", "X.User.Admin", "X.Forwarded.For", "Proxy.Authorization", "X.Real.Ip",
+		"X_User.Sub", "X.User_Groups", "X-User.Email",
+	}
+	for _, h := range variants {
+		req.Header[h] = []string{"forged"}
+	}
+	req.Header.Set("X_Trace_Id", "kept")
+	req.Header.Set("X.Trace.Id", "kept")
 
 	ctx := context.WithValue(req.Context(), middleware.ContextSubject, "real-sub")
 	ctx = context.WithValue(ctx, middleware.ContextEmail, "real@example.com")
@@ -300,6 +312,17 @@ func TestDirector_StripsForwardingHeaders(t *testing.T) {
 			t.Errorf("header %q must be stripped, but upstream received %q", h, v)
 		}
 	}
+	for name, v := range gotHeader {
+		if slices.Contains(v, "forged") {
+			t.Errorf("separator variant %q reached the upstream", name)
+		}
+	}
+	if gotHeader.Get("X_Trace_Id") != "kept" {
+		t.Error("an unrelated underscore header was stripped")
+	}
+	if gotHeader.Get("X.Trace.Id") != "kept" {
+		t.Error("an unrelated dot header was stripped")
+	}
 
 	// Proxy-owned identity headers must still arrive correctly.
 	if got := gotHeader.Get("X-User-Sub"); got != "real-sub" {
@@ -307,6 +330,12 @@ func TestDirector_StripsForwardingHeaders(t *testing.T) {
 	}
 	if got := gotHeader.Get("X-User-Email"); got != "real@example.com" {
 		t.Errorf("X-User-Email: want %q, got %q", "real@example.com", got)
+	}
+	// Every key in strippedRequestHeaders must be canonical, or lookup misses it.
+	for k := range strippedRequestHeaders {
+		if canon := http.CanonicalHeaderKey(k); k != canon {
+			t.Errorf("strippedRequestHeaders key %q is not canonical (want %q)", k, canon)
+		}
 	}
 }
 

@@ -421,6 +421,7 @@ func TestConsent_SingleUse_StoreErrorFailClosed(t *testing.T) {
 func mintCallbackSession(t *testing.T, tm *token.Manager, sid string) string {
 	t.Helper()
 	s := sealedSession{
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		RedirectURI:   "https://app.example.com/cb",
 		OriginalState: "client-state",
@@ -465,6 +466,7 @@ func TestCallback_SingleUse_ReplayDetected(t *testing.T) {
 
 	hit := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+		attachTestFlowCookie(req)
 		rr := httptest.NewRecorder()
 		CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{ReplayStore: store})(rr, req)
 		return rr
@@ -504,39 +506,6 @@ func TestCallback_SingleUse_ReplayDetected(t *testing.T) {
 	}
 }
 
-// TestCallback_SingleUse_LegacyEmptySID pins the in-flight-rollout
-// fallback for /callback: a state sealed by an older binary has no
-// SessionID and must not 503 the user out of their auth flow.
-//
-// Asserts negatively — the replay-rejection and store-error error
-// codes must NOT appear. The downstream IdP exchange will fail
-// (no real IdP) producing some other error; that's expected and
-// not what this test pins.
-func TestCallback_SingleUse_LegacyEmptySID(t *testing.T) {
-	tm := newTestTokenManager(t)
-	store := replay.NewMemoryStore()
-	defer store.Close()
-	oauth2Cfg := testOAuth2Config()
-	verifyFunc := func(_ context.Context, _ string) (*oidc.IDToken, error) {
-		return nil, errors.New("not used")
-	}
-
-	state := mintCallbackSession(t, tm, "") // legacy
-
-	req := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
-	rr := httptest.NewRecorder()
-	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{ReplayStore: store})(rr, req)
-
-	var oauthErr OAuthError
-	_ = json.NewDecoder(rr.Body).Decode(&oauthErr) // body shape is best-effort here
-	if oauthErr.ErrorCode == "callback_state_replay" {
-		t.Fatalf("legacy state (empty SessionID) hit the replay-rejection branch")
-	}
-	if oauthErr.ErrorCode == "replay_store_unavailable" {
-		t.Fatalf("legacy state (empty SessionID) hit the store-error branch")
-	}
-}
-
 // TestCallback_SingleUse_StoreErrorFailClosed pins the
 // fail-closed-on-store-error policy on /callback. Same shape as
 // the consent test.
@@ -554,6 +523,7 @@ func TestCallback_SingleUse_StoreErrorFailClosed(t *testing.T) {
 	before := testutil.ToFloat64(metrics.AccessDenied.WithLabelValues("replay_store_unavailable"))
 
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{ReplayStore: store})(rr, req)
 
@@ -606,6 +576,7 @@ func TestCallback_IdPExchangeThrottled(t *testing.T) {
 	before := testutil.ToFloat64(metrics.IdPExchangeThrottled)
 
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{IdPExchangeLimiter: limiter})(rr, req)
 
@@ -647,6 +618,7 @@ func TestCallback_IdPExchangeNoLimiter(t *testing.T) {
 	state := mintCallbackSession(t, tm, uuid.NewString())
 
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 	CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{})(rr, req)
 

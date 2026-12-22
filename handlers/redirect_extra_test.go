@@ -464,7 +464,7 @@ func TestToken_RedirectURIsExtraRecheck(t *testing.T) {
 				before := notAllowlistedDenials()
 				core, logs := observer.New(zap.WarnLevel)
 				rr := postGrant(t, tm, zap.New(core), store, TokenConfig{RedirectURIsExtra: mustAllowlist(t, removed)}, form)
-				assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", g.name)
+				assertNotAllowlisted(t, rr, logs, before, "invalid_grant", noLongerAllowlistedErr, "grant_type", g.name, warpURI)
 				if cause := logs.FilterMessage("access_denied_redirect_uri_not_allowlisted").All()[0].ContextMap()["error"]; cause != config.ErrRedirectNotAllowlisted.Error() {
 					t.Errorf("log error = %v, want %q", cause, config.ErrRedirectNotAllowlisted)
 				}

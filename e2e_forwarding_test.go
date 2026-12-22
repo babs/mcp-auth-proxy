@@ -197,7 +197,7 @@ func TestE2E_ForwardsIdPAccessTokenUpstream(t *testing.T) {
 		extraScopes:     []string{fwdUpstreamScope, "offline_access"},
 	}))
 	defer proxyServer.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := newTestBrowser(t)
 
 	clientID, tokens := forwardingLogin(t, client, proxyServer.URL, oidcMock)
 	accessToken, _ := tokens["access_token"].(string)

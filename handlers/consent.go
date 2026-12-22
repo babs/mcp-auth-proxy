@@ -40,6 +40,14 @@ const (
 	ConsentCookieNameHTTP  = "mcp_consent"
 )
 
+// Flow cookie names bound to sealedSession.BrowserNonce. Separate from
+// the consent cookie because this one has to be SameSite=Lax: a Strict
+// cookie is withheld on the cross-site return from the IdP.
+const (
+	FlowCookieNameHTTPS = "__Host-mcp_flow"
+	FlowCookieNameHTTP  = "mcp_flow"
+)
+
 const consentNonceHexLen = 32 // 16 random bytes hex-encoded
 
 func consentCookieConfig(baseURL string) (name string, secure bool) {
@@ -103,6 +111,34 @@ func consentCookieMatches(r *http.Request, cookieName, expectedHash string) (boo
 		}
 	}
 	return false, "cookie_mismatch"
+}
+
+func flowCookieConfig(baseURL string) (name string, secure bool) {
+	if _, secure = consentCookieConfig(baseURL); secure {
+		return FlowCookieNameHTTPS, true
+	}
+	return FlowCookieNameHTTP, false
+}
+
+// bindFlowToBrowser sets the flow cookie and returns the digest to seal
+// in the session. Call it only once the flow is approved: the cookie is
+// what lets this browser, and no other, complete it at /callback.
+func bindFlowToBrowser(w http.ResponseWriter, r *http.Request, baseURL string) (string, error) {
+	name, secure := flowCookieConfig(baseURL)
+	nonce, err := resolveConsentNonce(r, name)
+	if err != nil {
+		return "", err
+	}
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: Secure is false only on http:// loopback dev
+		Name:     name,
+		Value:    nonce,
+		Path:     "/",
+		MaxAge:   int(sessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	return hashConsentNonce(nonce), nil
 }
 
 // consentOriginAllowed rejects cross-origin browser submissions via Fetch
@@ -682,7 +718,15 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 			sessionChallenge = svrChallenge
 		}
 
+		browserNonce, err := bindFlowToBrowser(w, r, baseURL)
+		if err != nil {
+			logger.Error("flow_nonce_generation_failed", zap.Error(err))
+			consentNavError(w, r, logger, consent, "server_error", "internal error", baseURL)
+			return
+		}
+
 		session := sealedSession{
+			BrowserNonce:  browserNonce,
 			ClientID:      consent.ClientID,
 			RedirectURI:   consent.RedirectURI,
 			CodeChallenge: sessionChallenge,

@@ -1725,6 +1725,7 @@ func TestCallback_OIDCError_AllowlistedErrorAndFixedDescription(t *testing.T) {
 	mintState := func(t *testing.T) string {
 		t.Helper()
 		s := sealedSession{
+			BrowserNonce:  hashConsentNonce(testConsentNonce),
 			ClientID:      uuid.New().String(),
 			RedirectURI:   redirectURI,
 			OriginalState: "client-state",
@@ -1781,6 +1782,7 @@ func TestCallback_OIDCError_AllowlistedErrorAndFixedDescription(t *testing.T) {
 				"&error_description=" + url.QueryEscape(tc.descParam) +
 				"&state=" + url.QueryEscape(state)
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, query, nil)
+			attachTestFlowCookie(req)
 			rr := httptest.NewRecorder()
 
 			CallbackWithVerifyFunc(tm, zap.NewNop(), testBaseURL, oauth2Cfg, verifyFunc, CallbackConfig{})(rr, req)
@@ -4281,6 +4283,7 @@ func TestCallback_IdPError_ForwardsToRedirectURI(t *testing.T) {
 	redirectURI := "https://app.example.com/cb"
 	// Build a valid session pointing at redirectURI.
 	session := sealedSession{
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		RedirectURI:   redirectURI,
 		OriginalState: "client-state",
@@ -4296,6 +4299,7 @@ func TestCallback_IdPError_ForwardsToRedirectURI(t *testing.T) {
 
 	target := "/callback?error=access_denied&error_description=user+said+no&state=" + url.QueryEscape(state)
 	req := httptest.NewRequest(http.MethodGet, target, nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 
 	Callback(tm, logger, testBaseURL, testOAuth2Config(), nil, CallbackConfig{})(rr, req)
@@ -4406,6 +4410,7 @@ func TestCallback_IdPError_WithSession_ReplacesAttackerDescription(t *testing.T)
 
 	redirectURI := "https://app.example.com/cb"
 	session := sealedSession{
+		BrowserNonce:  hashConsentNonce(testConsentNonce),
 		ClientID:      uuid.New().String(),
 		RedirectURI:   redirectURI,
 		OriginalState: "client-state",
@@ -4423,6 +4428,7 @@ func TestCallback_IdPError_WithSession_ReplacesAttackerDescription(t *testing.T)
 		url.QueryEscape(phishingPayload) +
 		"&state=" + url.QueryEscape(state)
 	req := httptest.NewRequest(http.MethodGet, target, nil)
+	attachTestFlowCookie(req)
 	rr := httptest.NewRecorder()
 	Callback(tm, logger, testBaseURL, testOAuth2Config(), nil, CallbackConfig{})(rr, req)
 

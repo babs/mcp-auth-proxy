@@ -249,6 +249,11 @@ func TestConsent_ApproveRedirectsToIdP(t *testing.T) {
 	if err := tm.OpenJSON(idpState, &sess, token.PurposeSession); err != nil {
 		t.Fatalf("OpenJSON sealed session from IdP redirect: %v", err)
 	}
+	// An empty one would put every approved sign-in under one claim key.
+	if sess.SessionID == "" {
+		t.Error("sealedSession.SessionID is empty")
+	}
+
 	if sess.Resource != testBaseURL+"/mcp" {
 		t.Errorf("sealedSession.Resource = %q, want %q (consent fork dropped the RFC 8707 binding)", sess.Resource, testBaseURL+"/mcp")
 	}
@@ -619,6 +624,11 @@ func TestConsent_InterstitialEscapesTargetURL(t *testing.T) {
 }
 
 const testConsentNonce = "0123456789abcdef0123456789abcdef"
+
+func attachTestFlowCookie(req *http.Request) {
+	name, _ := flowCookieConfig(testBaseURL)
+	req.AddCookie(&http.Cookie{Name: name, Value: testConsentNonce})
+}
 
 func attachTestConsentCookie(req *http.Request) {
 	name, _ := consentCookieConfig(testBaseURL)

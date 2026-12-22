@@ -102,6 +102,9 @@ func denyOnGroup(t *testing.T, accept string) *httptest.ResponseRecorder {
 	}
 
 	cbReq := httptest.NewRequest(http.MethodGet, "/callback?code=fake&state="+url.QueryEscape(state), nil)
+	for _, c := range rr.Result().Cookies() {
+		cbReq.AddCookie(c)
+	}
 	if accept != "" {
 		cbReq.Header.Set("Accept", accept)
 	}

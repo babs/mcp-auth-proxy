@@ -120,6 +120,9 @@ func main() {
 	if w := cfg.ForwardingScopeWarning(); w != "" {
 		logger.Warn("upstream_forward_idp_token_scopes_missing", zap.String("reason", w))
 	}
+	if w := cfg.SilentConsentWarning(); w != "" {
+		logger.Warn("render_consent_page_disabled_without_allowlist", zap.String("reason", w))
+	}
 	for _, w := range cfg.RefreshTTLWarnings() {
 		logger.Warn(w.Event, zap.String("reason", w.Reason))
 	}

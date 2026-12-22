@@ -1707,6 +1707,50 @@ func TestLoad_ProdMode_BlocksUnsafeFlags(t *testing.T) {
 	}
 }
 
+func TestConfig_SilentConsentWarning(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T)
+		wantWarn bool
+	}{
+		{"default_consent_on", func(*testing.T) {}, false},
+		{"consent_off_open_registration", func(t *testing.T) {
+			t.Setenv("RENDER_CONSENT_PAGE", "false")
+		}, true},
+		// Custom schemes are not judged by REDIRECT_URIS_ALLOWLIST, so the warning still fires.
+		{"consent_off_custom_schemes_only", func(t *testing.T) {
+			t.Setenv("RENDER_CONSENT_PAGE", "false")
+			t.Setenv("REDIRECT_URIS_EXTRA", "com.example.app:/cb")
+		}, true},
+		{"consent_off_blank_allowlist", func(t *testing.T) {
+			t.Setenv("RENDER_CONSENT_PAGE", "false")
+			t.Setenv("REDIRECT_URIS_ALLOWLIST", " , ")
+		}, true},
+		{"consent_off_with_allowlist", func(t *testing.T) {
+			t.Setenv("RENDER_CONSENT_PAGE", "false")
+			t.Setenv("REDIRECT_URIS_ALLOWLIST", "https://app.example.com/cb")
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			t.Setenv("PROD_MODE", "true")
+			tc.setup(t)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() must not reject %s: %v", tc.name, err)
+			}
+			got := cfg.SilentConsentWarning()
+			if tc.wantWarn && got == "" {
+				t.Errorf("SilentConsentWarning() = empty, want non-empty warning")
+			}
+			if !tc.wantWarn && got != "" {
+				t.Errorf("SilentConsentWarning() = %q, want empty", got)
+			}
+		})
+	}
+}
+
 func TestLoad_ProdMode_AllowsTrustProxyHeadersWithCIDRs(t *testing.T) {
 	setAllRequired(t)
 	t.Setenv("PROD_MODE", "true")
@@ -2509,12 +2553,41 @@ func TestLoad_RedirectURIsAllowlist(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts one * in the path", func(t *testing.T) {
+		setAllRequired(t)
+		t.Setenv("REDIRECT_URIS_ALLOWLIST", "https://shared.example/redirect/*-0a1b2c3d, HTTPS://app.example.com/*,https://app.example.com/a/*/cb,https://app.example.com:8443/x*y,https://x/*"+strings.Repeat("a", 501))
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{"https://shared.example/redirect/*-0a1b2c3d", "https://app.example.com/*", "https://app.example.com/a/*/cb", "https://app.example.com:8443/x*y", "https://x/*" + strings.Repeat("a", 501)}
+		if !slices.Equal(cfg.RedirectURIsAllowlist.Entries(), want) {
+			t.Errorf("Entries = %v, want %v", cfg.RedirectURIsAllowlist.Entries(), want)
+		}
+	})
+
 	for _, bad := range []struct {
 		name, val, wantErr string
 	}{
-		{"wildcard host", "https://*.example.com/cb", "wildcards are not supported"},
-		{"wildcard path", "https://app.example.com/*", "wildcards are not supported"},
-		{"bare wildcard", "*", "wildcards are not supported"},
+		{"wildcard host", "https://*.example.com/cb", "* is only supported in the path"},
+		{"wildcard host suffix", "https://app.example.com*/cb", "* is only supported in the path"},
+		{"wildcard host, no path", "https://app.example.com*", "* is only supported in the path"},
+		{"wildcard port", "https://app.example.com:*/cb", "* is only supported in the path"},
+		{"wildcard scheme", "http*://app.example.com/cb", "* is only supported in the path"},
+		{"wildcard userinfo", "https://*@app.example.com/cb", "* is only supported in the path"},
+		{"bare wildcard", "*", "missing or invalid scheme"},
+		{"two wildcards", "https://app.example.com/*/*", "only one * is supported per entry"},
+		{"double wildcard", "https://app.example.com/**", "only one * is supported per entry"},
+		{"wildcard on loopback", "http://127.0.0.1/*", "* is not supported in a loopback entry"},
+		{"wildcard on https localhost", "https://localhost/cb/*", "* is not supported in a loopback entry"},
+		{"wildcard in query", "https://app.example.com/cb?x=*", "* is not supported in an entry with a query"},
+		{"wildcard before query", "https://app.example.com/*?x=1", "* is not supported in an entry with a query"},
+		{"wildcard before bare ?", "https://app.example.com/*?", "* is not supported in an entry with a query"},
+		{"wildcard before fragment", "https://app.example.com/*#f", "must not contain a fragment"},
+		{"wildcard ending a percent-escape", "https://app.example.com/%2*", "malformed URI"},
+		{"wildcard inside a percent-escape", "https://app.example.com/%*e", "malformed URI"},
+		{"wildcard custom scheme", "warp://host/*", `scheme "warp" is not http or https`},
+		{"wildcard http non-loopback", "http://app.example.com/*", "must use HTTPS for non-loopback addresses"},
 		{"custom scheme", "warp://dev.warp.Warp-Stable/mcp/callback", `scheme "warp" is not http or https; list custom-scheme URIs in REDIRECT_URIS_EXTRA`},
 		{"no scheme", "app.example.com/cb", "missing or invalid scheme"},
 		{"empty scheme", "://app.example.com/cb", "malformed URI"},
@@ -2582,6 +2655,90 @@ func TestWebRedirectAllowlist_Allows(t *testing.T) {
 	for _, uri := range loopbackCalls {
 		if !strings.HasPrefix(uri, "http://127.0.0.1") {
 			t.Errorf("loopback rule called with non-loopback %q", uri)
+		}
+	}
+}
+
+// TestWebRedirectAllowlist_Glob pins what a `*` entry admits: one or
+// more unreserved characters inside its path segment, on the entry's
+// exact origin, and nothing a browser would resolve elsewhere.
+func TestWebRedirectAllowlist_Glob(t *testing.T) {
+	const shared = "https://shared.example/redirect/"
+	a, err := ParseWebRedirectAllowlist(shared + "*-0a1b2c3d,https://app.example.com/cb/*,https://mid.example/a/*/cb,https://dot.example/x/.*,https://enc.example/%2e*,https://enc.example/t/*%2E,https://exact.example/cb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	never := func(string, string) bool { t.Error("loopback rule called without a loopback entry"); return false }
+	for raw, want := range map[string]bool{
+		shared + "app-demo-tenant-0a1b2c3d":          true,
+		shared + "a-0a1b2c3d":                        true,
+		"HTTPS://shared.example/redirect/a-0a1b2c3d": true,
+		"https://app.example.com/cb/A-z_0.9~":        true,
+		"https://mid.example/a/tenant1/cb":           true,
+		"https://dot.example/x/.well-known":          true,
+		"https://enc.example/%2ex":                   true,
+		"https://exact.example/cb":                   true,
+
+		// The `*` stands for at least one character, and is never literal.
+		shared + "-0a1b2c3d":          false,
+		shared + "*-0a1b2c3d":         false,
+		"https://app.example.com/cb/": false,
+		"https://mid.example/a//cb":   false,
+		// The literal parts are exact.
+		shared + "a-0a1b2c3e":                         false,
+		shared + "a-0a1b2c3dx":                        false,
+		shared + "a-0A1B2C3D":                         false,
+		"https://shared.example/redirectx/a-0a1b2c3d": false,
+		// It stays in its segment.
+		shared + "a/b-0a1b2c3d":            false,
+		shared + "a%2Fb-0a1b2c3d":          false,
+		shared + "a%2fb-0a1b2c3d":          false,
+		shared + "a%5Cb-0a1b2c3d":          false,
+		shared + `a\b-0a1b2c3d`:            false,
+		"https://app.example.com/cb/a/b":   false,
+		"https://app.example.com/cb/a/":    false,
+		"https://mid.example/a/x/y/cb":     false,
+		"https://app.example.com/cb/a%20b": false,
+		"https://app.example.com/cb/a;b":   false,
+		"https://app.example.com/cb/a:b":   false,
+		"https://app.example.com/cb/a@b":   false,
+		"https://app.example.com/cb/a b":   false,
+		"https://app.example.com/cb/é":     false,
+		// It cannot make a dot segment, however the dot is spelled: dots
+		// alone are refused, even next to other characters of the entry.
+		"https://app.example.com/cb/.":      false,
+		"https://app.example.com/cb/..":     false,
+		"https://app.example.com/cb/%2e%2e": false,
+		"https://mid.example/a/../cb":       false,
+		"https://mid.example/a/./cb":        false,
+		"https://dot.example/x/..":          false,
+		"https://enc.example/%2e.":          false,
+		"https://enc.example/t/.%2E":        false,
+		"https://enc.example/t/..%2E":       false,
+		"https://dot.example/x/...":         false,
+		"https://dot.example/x/..a":         true,
+		"https://app.example.com/cb/...":    true,
+		"https://app.example.com/cb/.a":     true,
+		// No query, no fragment.
+		shared + "a-0a1b2c3d?x=1":          false,
+		shared + "a-0a1b2c3d?":             false,
+		shared + "a?x=-0a1b2c3d":           false,
+		shared + "a#-0a1b2c3d":             false,
+		"https://app.example.com/cb/a?x=1": false,
+		// Same origin, byte for byte.
+		"https://shared.example.evil.example/redirect/a-0a1b2c3d":         false,
+		"https://xshared.example/redirect/a-0a1b2c3d":                     false,
+		"https://evil.example/redirect/a-0a1b2c3d":                        false,
+		"https://shared.example@evil.example/redirect/a-0a1b2c3d":         false,
+		"https://user@shared.example/redirect/a-0a1b2c3d":                 false,
+		"https://shared.example:8443/redirect/a-0a1b2c3d":                 false,
+		"https://SHARED.example/redirect/a-0a1b2c3d":                      false,
+		"https://shared.example./redirect/a-0a1b2c3d":                     false,
+		"http://shared.example/redirect/a-0a1b2c3d":                       false,
+		"https://evil.example/https://shared.example/redirect/a-0a1b2c3d": false,
+	} {
+		if got := a.Allows(raw, never); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", raw, got, want)
 		}
 	}
 }

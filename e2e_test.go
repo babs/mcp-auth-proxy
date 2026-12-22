@@ -326,11 +326,7 @@ func TestE2E_FullOAuthMCPFlow(t *testing.T) {
 	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false))
 	defer proxyServer.Close()
 
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newTestBrowser(t)
 
 	// 3. Protected Resource Metadata (RFC 9728)
 	t.Run("protected_resource_metadata", func(t *testing.T) {
@@ -925,6 +921,25 @@ func TestE2E_RedirectURIsAllowlist(t *testing.T) {
 		}
 	})
 
+	t.Run("client matching a * entry completes the flow, its neighbour is refused", func(t *testing.T) {
+		globbed := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false, testProxyOptions{redirectURIsAllowlist: parse("https://shared.example.com/redirect/*-0a1b2c3d")}))
+		defer globbed.Close()
+		clientID, refresh := session(t, globbed.URL, "https://shared.example.com/redirect/app1-0a1b2c3d")
+		if status, body := refreshOn(t, globbed.URL, clientID, refresh); status != http.StatusOK || body["access_token"] == nil {
+			t.Fatalf("refresh = %d %v, want 200 with an access_token", status, body)
+		}
+		for _, uri := range []string{"https://shared.example.com/redirect/app1-0a1b2c3e", "https://shared.example.com/redirect/a/b-0a1b2c3d", "https://shared.example.com.evil.example/redirect/app1-0a1b2c3d"} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, globbed.URL+"/register", strings.NewReader(`{"redirect_uris":["`+uri+`"],"client_name":"other"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if status, body := do(t, req); status != http.StatusBadRequest || body["error"] != "invalid_redirect_uri" {
+				t.Fatalf("/register %s = %d %v, want 400 invalid_redirect_uri", uri, status, body)
+			}
+		}
+	})
+
 	t.Run("session through a de-listed URI is refused", func(t *testing.T) {
 		clientID, refresh := session(t, wide.URL, delisted)
 		if status, body := refreshOn(t, narrow.URL, clientID, refresh); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["error_code"] != "redirect_uri_mismatch" {
@@ -961,11 +976,7 @@ func TestE2E_RejectsUnverifiedEmail(t *testing.T) {
 	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false))
 	defer proxyServer.Close()
 
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newTestBrowser(t)
 
 	cbResp := driveAuthToCallback(t, client, proxyServer.URL, oidcMock)
 	defer func() {
@@ -1006,11 +1017,7 @@ func TestE2E_AcceptsVerifiedEmail(t *testing.T) {
 	proxyServer := httptest.NewServer(buildTestProxy(t, oidcMock, mcpMock, "http://proxy.test", false))
 	defer proxyServer.Close()
 
-	client := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := newTestBrowser(t)
 
 	cbResp := driveAuthToCallback(t, client, proxyServer.URL, oidcMock)
 	defer func() {

@@ -310,7 +310,15 @@ func Authorize(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg 
 			sessionChallenge = svrChallenge
 		}
 
+		browserNonce, err := bindFlowToBrowser(w, r, baseURL)
+		if err != nil {
+			logger.Error("flow_nonce_generation_failed", zap.Error(err))
+			redirectAuthzError(w, r, redirectURI, state, "server_error", "internal error", baseURL)
+			return
+		}
+
 		session := sealedSession{
+			BrowserNonce:  browserNonce,
 			ClientID:      client.ID,
 			RedirectURI:   redirectURI,
 			CodeChallenge: sessionChallenge, // client-supplied challenge, or the server-minted one for H6
@@ -462,7 +470,7 @@ func checkAuthorizeRedirect(w http.ResponseWriter, r *http.Request, logger *zap.
 func denyNotAllowlisted(w http.ResponseWriter, r *http.Request, logger *zap.Logger, client *sealedClient, u *url.URL, cause error) {
 	fields := []zap.Field{zap.String("internal_id", client.ID), zap.Error(cause)}
 	if u != nil {
-		fields = append(fields, zap.String("scheme", u.Scheme))
+		fields = append(fields, zap.String("scheme", u.Scheme), zap.String("redirect_uri", logRedirectURI(u.String())))
 	}
 	recordClientDenial(logger, "redirect_uri_not_allowlisted", fields...)
 	writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "redirect_uri is not allowlisted by the operator", codeRedirectURIMismatch)
