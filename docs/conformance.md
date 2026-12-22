@@ -63,10 +63,11 @@ fronting an MCP endpoint, new or carried over.
 - Token introspection or revocation endpoints.
 - Userinfo proxying.
 - OIDC back-channel logout.
-- `private_key_jwt` client authentication for Client ID Metadata Document
-  clients: a document that does not offer `none` is rejected with
-  `auth_method_unsupported`; one that also offers `none` is used as a
-  public client.
+- Client authentication other than `none` (`private_key_jwt`,
+  `tls_client_auth`, ...) for Client ID Metadata Document clients: a
+  document that does not offer `none` is refused
+  (`error_code: client_metadata_invalid`); a valid one that also offers
+  `none` is used as a public client.
 - `logo_uri` display from a Client ID Metadata Document.
 - Re-validation of a Client ID Metadata Document during a session: the
   document is re-read at `/authorize` when its cache entry expires
