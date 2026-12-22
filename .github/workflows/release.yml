@@ -39,18 +39,22 @@ jobs:
           PLATFORM_PAIR=${PLATFORM//\//-}
           echo "PLATFORM_PAIR=$PLATFORM_PAIR" | tee -a $GITHUB_OUTPUT >> $GITHUB_ENV
 
-          IMG_TAGS="latest"
-
-          if [ ${GITHUB_REF_TYPE:-} == 'tag' -a -n "$(echo $GITHUB_REF_NAME | grep -iE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$')" ]; then
+          # Publish :latest only for stable semver tag pushes, never for
+          # pre-releases (vX.Y.Z-rc.1) or manual workflow_dispatch runs.
+          if [[ "${GITHUB_EVENT_NAME:-}" == "push" ]] && [[ "${GITHUB_REF_TYPE:-}" == "tag" ]] && [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
             TAG=${GITHUB_REF_NAME#v}
-            RELEASE=""
+            SEMVER_CORE="${TAG%%-*}"
             case "$TAG" in
               *-*)
                 RELEASE="-${TAG#*-}"
+                IMG_TAGS="$TAG ${SEMVER_CORE%.*}${RELEASE} ${SEMVER_CORE%%.*}${RELEASE}"
+                ;;
+              *)
+                IMG_TAGS="$TAG ${SEMVER_CORE%.*} ${SEMVER_CORE%%.*} latest"
                 ;;
             esac
-            SEMVER_CORE="${TAG%%-*}"
-            IMG_TAGS="${IMG_TAGS} $TAG ${SEMVER_CORE%.*}${RELEASE} ${SEMVER_CORE%%.*}${RELEASE}"
+          else
+            IMG_TAGS="sha-$(git rev-parse --short HEAD)"
           fi
           echo RAW_IMG_TAGS="$IMG_TAGS" | tee -a $GITHUB_OUTPUT >> $GITHUB_ENV
 
@@ -159,10 +163,10 @@ jobs:
           IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          # Merge once, from the run's most specific tag (the full version on a tag run):
-          # `latest-linux-*` is shared with dispatch runs and can be moved under us.
+          # Merge once, from the run's most specific tag (always first in IMG_TAGS):
+          # `latest-linux-*` is never used as the source tag.
           read -ra TAGS <<< "$IMG_TAGS"
-          SRC=${TAGS[1]:-${TAGS[0]}}
+          SRC=${TAGS[0]}
           for REPO in $REPOS; do
             # imagetools needs a tag to push to. Scratch tag, moved every run: never deploy it.
             docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" \
@@ -184,16 +188,21 @@ jobs:
           done
 
       # Use the preinstalled gh CLI instead of a third-party release action.
-      # Only runs on tag pushes; skipped on workflow_dispatch against main.
+      # Only runs on tag pushes; skipped on workflow_dispatch.
       - name: Create GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            PRERELEASE_FLAG=()
+            if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+              PRERELEASE_FLAG=(--prerelease)
+            fi
             gh release create "${GITHUB_REF_NAME}" \
               --title "${GITHUB_REF_NAME}" \
-              --generate-notes
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
           else
             echo "Release ${GITHUB_REF_NAME} already exists; skipping."
           fi
