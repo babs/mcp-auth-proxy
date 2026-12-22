@@ -21,7 +21,7 @@ and set the values in `kustomization.yaml`:
 - image tag or digest
 
 For supply-chain-sensitive deployments, prefer a digest pin over a tag:
-replace `newTag: 2.7.0` with the `digest: sha256:...` value you verified
+replace `newTag: 2.8.0` with the `digest: sha256:...` value you verified
 with the release checklist. Tags on registries are mutable; the digest is
 the immutable artifact identity.
 
