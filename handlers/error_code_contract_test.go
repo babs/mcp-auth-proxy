@@ -375,6 +375,8 @@ var descToCode = map[string]string{
 	"Register: client_name must not contain control bytes or commas":/* no code */ "",
 	"Register: failed to register client":/* no code */ "",
 	"Register: invalid JSON body":/* no code */ "",
+	"Register: redirect_uris must be an array of strings":/* no code */ "",
+	"Register: a client metadata field has the wrong JSON type":/* no code */ "",
 	"Register: redirect_uris exceeds maximum count":/* no code */ "",
 	"Register: redirect_uris is required and must not be empty":/* no code */ "",
 	"Register: request body exceeds the 1 MB cap":/* no code */ "",

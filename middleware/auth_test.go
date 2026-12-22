@@ -152,7 +152,7 @@ func TestValidate_WWWAuthenticateHeader(t *testing.T) {
 	}
 
 	// RFC 6750 §3: challenge carries error + error_description + resource_metadata.
-	// resource_metadata MUST be the path-scoped PRM URL (RFC 9728 §5.3) so a
+	// resource_metadata MUST be the path-scoped PRM URL (RFC 9728 §3.3) so a
 	// strict client fetches a document whose `resource` matches the URL it
 	// called — setupAuth() mounts the proxy at "/mcp", so the metadata URL
 	// includes that suffix.
@@ -164,7 +164,7 @@ func TestValidate_WWWAuthenticateHeader(t *testing.T) {
 
 // TestValidate_PathScopedResourceMetadata pins R1-H1: when the
 // middleware is constructed with a non-empty mount path, the bearer
-// challenge points at the path-scoped PRM. RFC 9728 §5.3 requires a
+// challenge points at the path-scoped PRM. RFC 9728 §3.3 requires a
 // strict client that fetches the document to find a matching
 // `resource` value; pointing at the root PRM (resource=baseURL/)
 // would be discarded.

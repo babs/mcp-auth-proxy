@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"html"
 	"html/template"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/babs/mcp-auth-proxy/token"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"golang.org/x/net/idna"
 	"golang.org/x/oauth2"
 )
 
@@ -296,12 +299,12 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 // that form-action does not govern. Meta refresh needs no
 // JavaScript, so script-src stays 'none'.
 //
-// {{.URL}} in the content attribute relies on the upstream
-// builders for `;`-safety: html/template HTML-escapes the
-// attribute (quotes, <, &) but leaves `;` raw, and the meta-refresh
-// parse algorithm takes everything after "url=" as the URL — safe
-// because both producers (oauth2Cfg.AuthCodeURL, authzErrorURL's
-// q.Encode) percent-encode `;` in query values.
+// {{.URL}} in the content attribute is HTML-escaped (quotes, <, &). A
+// registered redirect_uri may put a raw `;` in it, which is safe: the
+// meta-refresh parse algorithm takes everything after an unquoted
+// "url=" as the URL. {{.Href}} is a whole attribute because
+// html/template normalizes a URL it places in href ("%zz" becomes
+// "%25zz"), and the link must navigate to the same bytes.
 var navInterstitialTmpl = template.Must(template.New("nav").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -314,10 +317,24 @@ var navInterstitialTmpl = template.Must(template.New("nav").Parse(`<!doctype htm
 </head>
 <body>
 <p>Continuing&hellip; If you are not redirected automatically,
-<a href="{{.URL}}">click here</a>.</p>
+<a {{.Href}}>click here</a>.</p>
 </body>
 </html>
 `))
+
+// navPageData is the model of navInterstitialTmpl; build it with
+// newNavPageData so both fields name the same target.
+type navPageData struct {
+	URL  template.URL
+	Href template.HTMLAttr
+}
+
+func newNavPageData(targetURL string) navPageData {
+	return navPageData{
+		URL:  template.URL(targetURL),                                          //nolint:gosec // G203: navTargetRefusal ran on it
+		Href: template.HTMLAttr(`href="` + html.EscapeString(targetURL) + `"`), //nolint:gosec // G203: escaped here, quoted attribute
+	}
+}
 
 // renderNavInterstitial answers a /consent form POST with the
 // same-origin chain-breaking page described on navInterstitialTmpl.
@@ -336,7 +353,7 @@ func renderNavInterstitial(w http.ResponseWriter, r *http.Request, logger *zap.L
 		return
 	}
 	// html/template rewrites non-http(s) URLs to #ZgotmplZ; scheme denylist checked above.
-	if err := renderHTMLPage(w, "interstitial", http.StatusOK, navInterstitialCSP, navInterstitialTmpl, struct{ URL template.URL }{template.URL(targetURL)}); err != nil { //nolint:gosec // G203: scheme denylist checked above
+	if err := renderHTMLPage(w, "interstitial", http.StatusOK, navInterstitialCSP, navInterstitialTmpl, newNavPageData(targetURL)); err != nil {
 		logger.Warn("nav_interstitial_execute_failed", zap.Error(err))
 		writeOAuthError(w, r, http.StatusInternalServerError, "server_error", "internal error", codeInterstitialFailed)
 	}
@@ -408,7 +425,7 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 	data := consentPageData{
 		ClientName:       consent.ClientName,
 		HasClientName:    consent.ClientName != "",
-		ClientHost:       consent.ClientHost,
+		ClientHost:       displayHost(consent.ClientHost),
 		HasClientHost:    consent.ClientHost != "",
 		LoopbackRedirect: consent.LoopbackRedirect,
 		ResourceName:     resourceName,
@@ -458,8 +475,8 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 }
 
 // redirectDisplay is the consent page's "Will redirect to" text:
-// host[:port] for http(s), the registered URI without its query for a
-// custom scheme (raw on parse failure).
+// host[:port] for http(s) (see displayHost), the registered URI without
+// its query for a custom scheme (raw on parse failure).
 func redirectDisplay(redirectURI string) string {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
@@ -472,7 +489,36 @@ func redirectDisplay(redirectURI string) string {
 	if u.Host == "" {
 		return redirectURI
 	}
-	return u.Host
+	return displayHost(u.Host)
+}
+
+// displayHost renders a URL host[:port] in printable ASCII, so that no
+// Unicode lookalike, invisible character or capital I posing as an l
+// reaches the reader. As a browser does before it connects, letters are
+// lower-cased and a non-ASCII host takes the ASCII form idna maps it to;
+// it is percent-escaped when idna refuses it or leaves nothing.
+// ASCII hosts skip idna, which refuses names in use (my_host).
+func displayHost(host string) string {
+	// Byte by byte: strings.ToLower would replace invalid UTF-8.
+	b := []byte(host)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	host = string(b)
+	if !strings.ContainsFunc(host, func(c rune) bool { return c <= 0x20 || c >= 0x7f }) {
+		return host
+	}
+	u := url.URL{Host: host}
+	ascii, err := idna.Lookup.ToASCII(u.Hostname())
+	if err != nil || ascii == "" {
+		return strings.TrimPrefix(u.String(), "//")
+	}
+	if port := u.Port(); port != "" {
+		return net.JoinHostPort(ascii, port)
+	}
+	return ascii
 }
 
 // ConsentConfig holds optional dependencies for the consent

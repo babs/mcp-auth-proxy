@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -305,8 +306,8 @@ type sealedConsent struct {
 // TokenID is unique per refresh; FamilyID is constant across rotations
 // (minted at the initial authorization_code grant, inherited by every
 // rotated token). When a replay store is wired, TokenID is claimed
-// single-use and any reuse revokes the whole FamilyID — OAuth 2.1 §6.1 /
-// RFC 6749 §10.4 refresh-rotation-with-reuse-detection. Without a store
+// single-use and a reuse past the race grace window revokes the whole
+// FamilyID — OAuth 2.1 §4.3.1 / RFC 6749 §10.4. Without a store
 // both fields are set but unused (stateless fallback).
 type sealedRefresh struct {
 	TokenID  string   `json:"tid"`
@@ -409,6 +410,20 @@ func writeOAuthError(w http.ResponseWriter, r *http.Request, status int, oauthEr
 		return
 	}
 	writeJSON(w, status, body)
+}
+
+// dropEmptyParams removes the parameters sent without a value: RFC 6749
+// §§3.1, 3.2 treat them as omitted. Run it before any presence or
+// repetition check, so an empty first value cannot hide a second one.
+func dropEmptyParams(values url.Values) {
+	for name, vs := range values {
+		vs = slices.DeleteFunc(vs, func(v string) bool { return v == "" })
+		if len(vs) == 0 {
+			delete(values, name)
+			continue
+		}
+		values[name] = vs
+	}
 }
 
 func rejectRepeatedParams(w http.ResponseWriter, r *http.Request, values url.Values, names ...string) bool {
@@ -602,9 +617,11 @@ func normalizePort(u *url.URL) string {
 // equality (OAuth 2.1 §2.3.1, RFC 6749 §3.1.2). Exception for
 // loopback redirects per RFC 8252 §7.3: the AS MUST allow any port
 // so native apps that bind an ephemeral port at launch do not need
-// to re-register on every run. Scheme, host literal, and path still
-// have to match exactly — only the port may differ, and only when
-// both URIs are loopback.
+// to re-register on every run. Between two loopback URIs it also ignores
+// the case of the scheme and host, a trailing dot on the host and a
+// trailing bare "#". Paths are compared through EscapedPath, so "/é"
+// matches "/%C3%A9" but "/a" does not match "/%61". The query has to
+// match exactly.
 func redirectURIMatches(requested, registered string) bool {
 	if requested == registered {
 		return true
@@ -709,7 +726,7 @@ func logRedirectURIs(uris []string) []string {
 }
 
 // isLoopback returns true if the URL targets a loopback address, which
-// is exempt from the HTTPS requirement per OAuth 2.1 §2.3.1.
+// is exempt from the HTTPS requirement per OAuth 2.1 §1.5.
 func isLoopback(u *url.URL) bool {
 	return config.IsLoopbackHost(u.Hostname())
 }

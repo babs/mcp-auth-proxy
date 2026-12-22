@@ -2479,7 +2479,7 @@ func TestLoad_RedirectURIsExtra(t *testing.T) {
 		{"empty scheme", "://x", "invalid URI"},
 		{"no scheme", "dev.warp.Warp-Stable/cb", "missing or invalid scheme"},
 		{"garbage", "warp://x/%zz", "invalid URI"},
-		{"513 chars", "warp://x/" + strings.Repeat("a", 504), "exceeds 512 characters"},
+		{"513 bytes, 261 characters", "warp://x/" + strings.Repeat("é", 252), "exceeds 512 bytes"},
 	} {
 		t.Run("rejects "+bad.name, func(t *testing.T) {
 			setAllRequired(t)

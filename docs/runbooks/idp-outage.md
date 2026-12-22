@@ -23,8 +23,15 @@ table](../../specs.md#oauth2-error-handling).
 
 - `/authorize` redirects to the IdP, user fails to complete login,
   browser returns to `/callback` with `error=server_error` (or the
-  IdP's own error code if it's up enough to emit one). We then
-  propagate the error verbatim to the MCP client.
+  IdP's own error code if it's up enough to emit one). The MCP client
+  receives `access_denied`, `temporarily_unavailable` or
+  `server_error`; the IdP's own code is in the `idp_authorization_error`
+  log (`idp_error`, `client_id`). `invalid_scope` or
+  `unauthorized_client` there points to a misconfigured proxy client at
+  the IdP, not an outage. Confirm in the IdP's own logs: a browser that
+  started a sign-in can put any value in that URL. An error that comes
+  back after the 10-minute session has expired is logged at DEBUG only
+  (`idp_authorization_error_unmatched`).
 - Browser users on the exchange failures (`idp_exchange_failed`, 502)
   see the "Temporarily unavailable" page telling them to wait, then go
   back to the application and try again — the callback state is
@@ -115,9 +122,11 @@ Signals:
   the IdP recovers. An authorization code can only be retried within
   its 60 s lifetime, after which the user signs in again. A
   `replay_claim_release_failed` log line means the release
-  itself failed (usually Redis at the same time): that client's retry
-  will then read as a reuse and revoke its family — expect a re-login,
-  not an attack.
+  itself failed (usually Redis at the same time): that client gets 400
+  `invalid_grant` without `Retry-After` and has to sign in again. If it
+  resends the same token once Redis is back, the proxy can take it for
+  a replay (`authorization_code_replay`, `refresh_token_reuse_detected`)
+  and revoke the family: expect a re-login, not an attack.
 - Access tokens stop at `min(1h, IdP token expiry − 60 s)`, so a
   forwarding deployment loses service after at most that long, not
   after `REFRESH_TOKEN_TTL`.
@@ -134,12 +143,11 @@ the proxy's own client registration — check `OIDC_CLIENT_SECRET`.
 
 A slow IdP has one more side effect: the IdP call runs while the
 client's single-use claim is held, so a client that resends the same
-authorization code at any point before the first request returns, or
-the same refresh token after `REFRESH_RACE_GRACE_SEC`, is read as a
-replay (`authorization_code_replay`
-/ `refresh_token_reuse_detected`, family revoked, one extra sign-in).
-During an IdP slowdown, treat such alerts as noise unless they persist
-after the IdP recovers.
+authorization code meanwhile, or the same refresh token after
+`REFRESH_RACE_GRACE_SEC`, can be read as a replay
+(`authorization_code_replay` / `refresh_token_reuse_detected`), which
+usually costs one extra sign-in. During an IdP slowdown, treat such
+alerts as noise unless they persist after the IdP recovers.
 
 Known limitation: after an ambiguous IdP outcome (the 10 s timeout, or
 the client hanging up once the request left) the proxy releases the
@@ -185,7 +193,8 @@ forwarding mode, so the IdP isn't hammered. A throttled `/token` call
 also increments `mcp_auth_idp_refresh_total{result="throttled"}`.
 Throttled requests return 503 `idp_exchange_throttled`
 + `Retry-After` (2-4s, jittered); the user retries and gets through once the
-bucket refills.
+bucket refills. The exception is a `/token` call whose claim cannot be
+released: 400 `invalid_grant`, as in "Forwarding mode" above.
 
 Tuning playbook (only if the bucket is wired):
 

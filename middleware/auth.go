@@ -38,8 +38,8 @@ type Auth struct {
 	// protectedResourcePath is the mount-path component of the
 	// protected resource served by this Auth instance (e.g. "/mcp",
 	// "/api/v1/mcp"). Appended to the PRM URL emitted in the bearer
-	// challenge so the metadata document a strict RFC 9728 client
-	// fetches has resource == requested URL. Empty falls back to the
+	// challenge so the metadata document has resource == requested URL
+	// for a client that called exactly the mount URL. Empty falls back to the
 	// root PRM (kept as the legacy form for callers that explicitly
 	// want it; new callers should always pass the mount).
 	protectedResourcePath string
@@ -60,7 +60,7 @@ type Auth struct {
 // NewAuth builds the bearer-token middleware.
 //
 // protectedResourcePath is the mount-path component of the protected
-// resource (e.g. "/mcp"). RFC 9728 §5.3 requires that, when a client
+// resource (e.g. "/mcp"). RFC 9728 §3.3 requires that, when a client
 // retrieves the metadata document linked from the WWW-Authenticate
 // challenge, the document's `resource` field matches the URL the
 // client used for the protected request. The proxy publishes the
@@ -163,9 +163,9 @@ func (a *Auth) Validate(next http.Handler) http.Handler {
 		// signing secret) must not honour a token minted for a
 		// different mount. Skipped when expectedResource is empty
 		// (caller hasn't opted into the resource binding) and when
-		// the token was minted before the `res` claim existed (the
-		// rolling-deploy backstop — those tokens still satisfy
-		// audience + iat, and the next refresh adds the field).
+		// the token carries no `res` (minted before the claim
+		// existed): it still satisfies audience + iat, and a refresh
+		// copies the empty value, so its family never gains one.
 		if a.expectedResource != "" && claims.Resource != "" && claims.Resource != a.expectedResource {
 			a.logger.Debug("token_resource_mismatch",
 				zap.String("got", claims.Resource),
@@ -213,11 +213,10 @@ func (a *Auth) Validate(next http.Handler) http.Handler {
 // the RFC 6750 §3.1 codes: invalid_request, invalid_token,
 // insufficient_scope.
 //
-// The metadata URL is built from baseURL + protectedResourcePath so a
-// strict RFC 9728 §5.3 client that fetches the document sees a
-// `resource` value matching the URL it called (the path-scoped PRM at
-// /.well-known/oauth-protected-resource{mountPath} advertises
-// resource={baseURL}{mountPath}). When protectedResourcePath is empty
+// The metadata URL is built from baseURL + protectedResourcePath: that
+// document advertises resource={baseURL}{mountPath}, which a strict
+// RFC 9728 §3.3 client accepts only when it called exactly that URL,
+// not {mountPath}/ or a path below. When protectedResourcePath is empty
 // we fall back to the root PRM for compatibility with existing
 // non-MCP callers.
 //

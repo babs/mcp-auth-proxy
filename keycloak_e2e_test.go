@@ -550,7 +550,7 @@ func TestKeycloakE2E_ReplayedCode(t *testing.T) {
 }
 
 // TestKeycloakE2E_RefreshReuseRevokesFamily pins RFC 6749 §10.4 /
-// OAuth 2.1 §6.1 reuse detection on refresh rotation against a
+// OAuth 2.1 §4.3.1 reuse detection on refresh rotation against a
 // real Keycloak: the original refresh token, replayed past the
 // REFRESH_RACE_GRACE_SEC window, must reject as
 // refresh_reuse_detected AND mark the family revoked so the
