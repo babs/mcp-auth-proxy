@@ -4,8 +4,9 @@ Redis backs two security-critical controls in `mcp-auth-proxy`:
 
 1. **Single-use authorization codes** (RFC 6749 §4.1.2 — codes MUST
    NOT be reusable).
-2. **Refresh-token rotation with reuse detection** (OAuth 2.1 §6.1 —
-   a replayed refresh revokes the whole family).
+2. **Refresh-token rotation with reuse detection** (OAuth 2.1 §4.3.1 —
+   a refresh replayed past `REFRESH_RACE_GRACE_SEC` revokes the whole
+   family).
 
 When `REDIS_REQUIRED=true` (default) both controls are mandatory and
 the proxy fails closed on any Redis error.

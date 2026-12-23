@@ -1370,6 +1370,12 @@ func registerDiscoveryRoutes(r chi.Router, baseURL, mountPath, resourceName stri
 	if limiter == nil {
 		limiter = func(h http.Handler) http.Handler { return h }
 	}
+	// HEAD is per route, not chi's GetHead middleware: a HEAD on /callback
+	// or /authorize would run a GET that spends state.
+	metadata := func(path string, h http.HandlerFunc) {
+		r.With(limiter).Get(path, h)
+		r.With(limiter).Head(path, h)
+	}
 	// OAuth Protected Resource Metadata (RFC 9728).
 	// - Root "/"-suffixed resource: Claude.ai canonicalizes RFC 8707
 	//   resource indicators with a trailing slash, so this document
@@ -1379,8 +1385,8 @@ func registerDiscoveryRoutes(r chi.Router, baseURL, mountPath, resourceName stri
 	//   https://host<mountPath> publishes PRM at
 	//   /.well-known/oauth-protected-resource<mountPath> with
 	//   resource=https://host<mountPath>.
-	r.With(limiter).Get("/.well-known/oauth-protected-resource", handlers.ResourceMetadata(baseURL+"/", baseURL, resourceName))
-	r.With(limiter).Get("/.well-known/oauth-protected-resource"+mountPath, handlers.ResourceMetadata(baseURL+mountPath, baseURL, resourceName))
+	metadata("/.well-known/oauth-protected-resource", handlers.ResourceMetadata(baseURL+"/", baseURL, resourceName))
+	metadata("/.well-known/oauth-protected-resource"+mountPath, handlers.ResourceMetadata(baseURL+mountPath, baseURL, resourceName))
 
 	// OAuth 2.0 Authorization Server Metadata (RFC 8414).
 	// Canonical location is the root well-known path. The mountPath-
@@ -1389,8 +1395,8 @@ func registerDiscoveryRoutes(r chi.Router, baseURL, mountPath, resourceName stri
 	// same document there avoids a confusing 401 from the downstream
 	// auth-gated catch-all.
 	asMeta := handlers.Discovery(baseURL, cimdEnabled)
-	r.With(limiter).Get("/.well-known/oauth-authorization-server", asMeta)
-	r.With(limiter).Get("/.well-known/oauth-authorization-server"+mountPath, asMeta)
+	metadata("/.well-known/oauth-authorization-server", asMeta)
+	metadata("/.well-known/oauth-authorization-server"+mountPath, asMeta)
 
 	// We are not an OIDC provider and we do not mirror upstream OIDC
 	// discovery. Clients that probe these paths should get 404 so

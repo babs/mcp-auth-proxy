@@ -219,7 +219,7 @@ type Config struct {
 	// OIDCExtraScopes are appended to baseOIDCScopes on the IdP
 	// authorize request and, in forwarding mode, on every IdP refresh
 	// request. Operator-only: clients still cannot request scopes, and
-	// scopes_supported stays empty. Duplicates of the base scopes are
+	// scopes_supported stays omitted. Duplicates of the base scopes are
 	// dropped. env: OIDC_EXTRA_SCOPES (space-separated).
 	OIDCExtraScopes []string
 	// CSPFormActionExtra is DEPRECATED and ignored. The consent POST
@@ -947,7 +947,7 @@ func checkRedirectScheme(entry, scheme string) error {
 func canonicalCustomRedirect(raw string, u *url.URL) (string, error) {
 	switch {
 	case len(raw) > MaxRedirectURILength:
-		return "", fmt.Errorf("exceeds %d characters", MaxRedirectURILength)
+		return "", fmt.Errorf("exceeds %d bytes", MaxRedirectURILength)
 	case u.Opaque != "":
 		return "", errors.New("opaque URI (want <scheme>://... or <scheme>:/path)")
 	case strings.Contains(raw, "#"):
@@ -1073,12 +1073,12 @@ var (
 // the REDIRECT_URIS_ALLOWLIST startup check, so a listed entry is always
 // registrable.
 //
-// OAuth 2.1 §2.3.1: non-loopback redirect URIs must use HTTPS. Fragments
-// are forbidden by OAuth 2.1 §7.5; userinfo amplifies phishing
+// OAuth 2.1 §1.5: non-loopback redirect URIs must use HTTPS. Fragments
+// are forbidden by OAuth 2.1 §2.3; userinfo amplifies phishing
 // (https://attacker:pass@legit.example/cb visually legit).
 func CheckRedirectShape(raw string) (*url.URL, error) {
 	if len(raw) > MaxRedirectURILength {
-		return nil, fmt.Errorf("%w (%d characters)", ErrRedirectTooLong, MaxRedirectURILength)
+		return nil, fmt.Errorf("%w (%d bytes)", ErrRedirectTooLong, MaxRedirectURILength)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {

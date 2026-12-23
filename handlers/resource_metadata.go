@@ -20,10 +20,8 @@ func ResourceMetadata(resourceURI, baseURL, resourceName string) http.HandlerFun
 		"resource":                 resourceURI,
 		"authorization_servers":    []string{baseURL},
 		"bearer_methods_supported": []string{"header"},
-		// RFC 9728 §2 (RECOMMENDED). Matches AS-meta: no scope model
-		// on this resource — the RS middleware checks audience + issuer
-		// + revocation cutoff, not scope claims.
-		"scopes_supported": []string{},
+		// scopes_supported is omitted: no scope model on this resource,
+		// and RFC 9728 §3.2 forbids claims with zero elements.
 	}
 	if resourceName != "" {
 		meta["resource_name"] = resourceName

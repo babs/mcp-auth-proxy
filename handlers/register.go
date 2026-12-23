@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/babs/mcp-auth-proxy/config"
@@ -29,7 +30,7 @@ const (
 	// Cap DCR amplification: a client
 	// registration bloats the sealed client_id (and any logs/metrics
 	// referencing it) in proportion to the submitted redirect_uris. Five
-	// URIs of 512 chars each (config.MaxRedirectURILength) is well
+	// URIs of 512 bytes each (config.MaxRedirectURILength) is well
 	// above any legitimate need.
 	maxRedirectURIs     = 5
 	maxClientNameLength = 512
@@ -60,6 +61,10 @@ type registerResponse struct {
 	// JSON identical for clients that didn't set it.
 	ClientName              string `json:"client_name,omitempty"`
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
+	// Fixed whatever the client asked for (RFC 7591 §3.2.1): they state
+	// what /authorize and /token accept, as in the AS metadata.
+	GrantTypes    []string `json:"grant_types"`
+	ResponseTypes []string `json:"response_types"`
 }
 
 // RegisterConfig holds the /register settings.
@@ -96,6 +101,17 @@ func Register(tm *token.Manager, logger *zap.Logger, audience string, regCfg Reg
 			var maxErr *http.MaxBytesError
 			if errors.As(err, &maxErr) {
 				writeOAuthError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "request body exceeds the 1 MB cap")
+				return
+			}
+			// Valid JSON of the wrong type is a metadata defect. Field keeps
+			// the caller's spelling, and "redirect_uris.0" names an element.
+			var typeErr *json.UnmarshalTypeError
+			if errors.As(err, &typeErr) && typeErr.Field != "" {
+				if name, _, _ := strings.Cut(typeErr.Field, "."); strings.EqualFold(name, "redirect_uris") {
+					writeOAuthError(w, r, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uris must be an array of strings")
+				} else {
+					writeOAuthError(w, r, http.StatusBadRequest, "invalid_client_metadata", "a client metadata field has the wrong JSON type")
+				}
 				return
 			}
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "invalid JSON body")
@@ -213,6 +229,8 @@ func Register(tm *token.Manager, logger *zap.Logger, audience string, regCfg Reg
 			RedirectURIs:            req.RedirectURIs,
 			ClientName:              req.ClientName,
 			TokenEndpointAuthMethod: authMethod,
+			GrantTypes:              []string{"authorization_code", "refresh_token"},
+			ResponseTypes:           []string{"code"},
 		})
 	}
 }

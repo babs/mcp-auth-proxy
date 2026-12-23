@@ -29,7 +29,7 @@ data:
   UPSTREAM_MCP_URL: ""
 
   # Redis replay store.
-  # Single-use codes and refresh-token reuse detection (OAuth 2.1 §6.1).
+  # Single-use codes and refresh-token reuse detection (OAuth 2.1 §4.3.1).
   # Override REDIS_KEY_PREFIX when sharing a Redis instance across deployments.
   REDIS_URL: "redis://redis:6379/0"
   REDIS_REQUIRED: "true"

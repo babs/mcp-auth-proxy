@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/babs/mcp-auth-proxy/config"
@@ -129,11 +130,12 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 		// the bearer middleware would accept here. Silently ignoring
 		// an Authorization attempt would let a confused client
 		// believe its Basic / Bearer secret was honoured. Reject
-		// explicitly with `invalid_client` and a 401 challenge so
-		// the client can correct its wiring before relying on a
-		// non-authenticated path.
+		// explicitly with `invalid_client` and a 401 challenge, in
+		// the scheme the client used (§5.2), so the client can
+		// correct its wiring before relying on a non-authenticated
+		// path.
 		if r.Header.Get("Authorization") != "" {
-			w.Header().Set("WWW-Authenticate", `Basic realm="token", error="invalid_client", error_description="this token endpoint does not authenticate clients (token_endpoint_auth_method=none); remove the Authorization header"`)
+			w.Header().Set("WWW-Authenticate", authScheme(r.Header.Get("Authorization"))+` realm="token", error="invalid_client", error_description="this token endpoint does not authenticate clients (token_endpoint_auth_method=none); remove the Authorization header"`)
 			writeOAuthError(w, r, http.StatusUnauthorized, "invalid_client", "this token endpoint does not authenticate clients (token_endpoint_auth_method=none); remove the Authorization header")
 			return
 		}
@@ -153,6 +155,7 @@ func Token(tm *token.Manager, logger *zap.Logger, audience string, revokeBefore 
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "malformed form body")
 			return
 		}
+		dropEmptyParams(r.Form)
 		if rejectRepeatedParams(w, r, r.Form,
 			"grant_type",
 			"code",
@@ -205,7 +208,7 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 	clientIDStr := r.FormValue("client_id")
 	codeVerifier := r.FormValue("code_verifier")
 
-	if codeStr == "" || redirectURI == "" || clientIDStr == "" {
+	if codeStr == "" || clientIDStr == "" {
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "missing required parameters")
 		return
 	}
@@ -262,7 +265,13 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 		return
 	}
 
-	if code.RedirectURI != redirectURI {
+	// OAuth 2.1 §10.2: an OAuth 2.1 client no longer sends redirect_uri
+	// here. Only its own PKCE proof can replace the RFC 6749 §4.1.3 check.
+	if redirectURI == "" && (code.CodeChallenge == "" || code.ServerPKCE) {
+		writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "missing required parameters")
+		return
+	}
+	if redirectURI != "" && code.RedirectURI != redirectURI {
 		writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "redirect_uri mismatch")
 		return
 	}
@@ -284,35 +293,36 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 		return
 	}
 
+	// RFC 9700 §4.8.2, PKCE downgrade: a client that sent no
+	// code_challenge (none sealed, or the server-side pair below) must not
+	// present a code_verifier. invalid_request per OAuth 2.1 §3.2.4.
+	if codeVerifier != "" && (code.ServerPKCE || code.CodeChallenge == "") {
+		writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "code_verifier supplied but code was issued without a code_challenge")
+		return
+	}
+
 	// PKCE verification: required if code_challenge was set during /authorize.
 	//
 	// H6: when the proxy minted the downstream PKCE pair itself
 	// (code.ServerPKCE) because PKCE_REQUIRED=false and the client omitted
-	// code_challenge, the client is not expected to send a code_verifier
-	// either. In that case we substitute the server-side verifier stored on
+	// code_challenge, the client sends no code_verifier either (checked
+	// above). In that case we substitute the server-side verifier stored on
 	// the code — the check is a plumbing invariant, not a client-anchored
 	// proof, but pairing it with single-use code enforcement (replay store,
 	// C3) still blocks an intercepted code from being redeemed twice.
 	if code.CodeChallenge != "" {
 		effectiveVerifier := codeVerifier
-		if code.ServerPKCE && codeVerifier == "" {
+		if code.ServerPKCE {
 			effectiveVerifier = code.SvrVerifier
 		}
 		if effectiveVerifier == "" {
-			writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "code_verifier is required")
+			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "code_verifier is required")
 			return
 		}
 		if !VerifyPKCE(effectiveVerifier, code.CodeChallenge) {
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 			return
 		}
-	} else if codeVerifier != "" {
-		// RFC 9700 §4.8.2 — PKCE downgrade defense in depth. A client that
-		// registered without a code_challenge but supplies a code_verifier
-		// at /token is either confused or attempting to paper over a
-		// downgrade. Refuse explicitly instead of silently accepting.
-		writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "code_verifier supplied but code was issued without a code_challenge")
-		return
 	}
 
 	// A code minted before forwarding was switched on carries no IdP
@@ -545,7 +555,7 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 		return
 	}
 
-	// Refresh rotation with reuse detection (RFC 6749 §10.4 / OAuth 2.1 §6.1).
+	// Refresh rotation with reuse detection (RFC 6749 §10.4 / OAuth 2.1 §4.3.1).
 	// Only active when a replay store is wired — the stateless fallback keeps
 	// the original behavior (rotation without reuse detection).
 	//
@@ -714,6 +724,20 @@ func VerifyPKCE(verifier, challenge string) bool {
 func ComputePKCEChallenge(verifier string) string {
 	h := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(h[:])
+}
+
+// authScheme returns the scheme of an Authorization value, for the
+// matching challenge RFC 6749 §5.2 requires. Basic when there is none: a
+// value without a space may be a bare credential, which must not be echoed.
+func authScheme(authorization string) string {
+	scheme, _, ok := strings.Cut(authorization, " ")
+	if !ok || scheme == "" || strings.ContainsFunc(scheme, func(c rune) bool {
+		// RFC 9110 §5.6.2 tchar.
+		return (c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && !strings.ContainsRune("!#$%&'*+-.^_`|~", c)
+	}) {
+		return "Basic"
+	}
+	return scheme
 }
 
 func validPKCEValue(s string) bool {

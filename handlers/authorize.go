@@ -33,8 +33,9 @@ type AuthorizeConfig struct {
 	CanonicalResource string
 	// CompatAllowStateless keeps the legacy behavior of synthesizing a
 	// server-side state when the client omits it. Default false — strict
-	// mode refuses (400 invalid_request) so a client-side CSRF bug cannot
-	// hide behind the proxy. Either way the denial is counted under
+	// mode redirects (302) to redirect_uri with error=invalid_request so a
+	// client-side CSRF bug cannot hide behind the proxy. Either way the denial
+	// is counted under
 	// mcp_auth_access_denied_total{reason="state_missing"} for visibility.
 	CompatAllowStateless bool
 	// RenderConsentPage gates the proxy-side consent screen. When
@@ -86,6 +87,7 @@ type AuthorizeConfig struct {
 func Authorize(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *oauth2.Config, authzCfg AuthorizeConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		dropEmptyParams(q)
 		if rejectRepeatedParams(w, r, q,
 			"response_type",
 			"client_id",
@@ -349,6 +351,7 @@ func Authorize(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg 
 		)
 
 		logger.Debug("idp_redirect", zap.String("internal_client_id", client.ID))
+		noStore(w.Header())
 		http.Redirect(w, r, authURL, http.StatusFound)
 	}
 }

@@ -40,7 +40,7 @@ var headerSepReplacer = strings.NewReplacer("_", "-", ".", "-")
 // upstream ACL layer, the MCP client's bearer credential, and any X-User-*
 // headers the caller may have injected to impersonate a different user.
 // Authorization is always stripped here so the redirect-follow hop and the
-// first-hop Director share a single source of truth — the operator-supplied
+// first-hop Rewrite share a single source of truth — the operator-supplied
 // upstream credential is re-applied on every hop AFTER this runs. Must be
 // called before injectIdentityHeaders so the proxy-owned values are never
 // accidentally deleted. Also called on every redirect hop to prevent
@@ -545,9 +545,9 @@ type Config struct {
 	// Authorization header on every request forwarded to the upstream
 	// MCP backend (and re-applied on every 307/308 redirect hop). The
 	// operator provides the full header value including the scheme,
-	// e.g. "Bearer s3cr3t" or "Basic dXNlcjpwYXNz". When empty, no
-	// Authorization header is sent — the MCP client's own token is
-	// already stripped by the Director, so the upstream sees the
+	// e.g. "Bearer s3cr3t" or "Basic dXNlcjpwYXNz". When empty and
+	// ForwardIdPToken is off, no Authorization header is sent: Rewrite
+	// has already stripped the MCP client's own, so the upstream sees the
 	// request un-authenticated at the HTTP layer and must rely on the
 	// proxy-injected X-User-* identity headers.
 	UpstreamAuthorization string
@@ -556,9 +556,8 @@ type Config struct {
 	// access token, handed over by the auth middleware, as
 	// `Authorization: Bearer` on every request and redirect hop to the
 	// upstream. Mutually exclusive with UpstreamAuthorization (config
-	// refuses both). The client's proxy token is still stripped: what
-	// the upstream receives is a different token, issued by the IdP for
-	// the upstream's own audience.
+	// refuses both). The client's Authorization header is still stripped:
+	// the upstream receives a different token there, issued by the IdP.
 	ForwardIdPToken bool
 
 	// ResponseHeaderTimeoutOverride, when non-zero, replaces the

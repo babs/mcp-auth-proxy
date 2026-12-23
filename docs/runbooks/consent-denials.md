@@ -75,11 +75,12 @@ stays clean.
 
 ## Out-of-scope
 
-- This counter does not double-count. A user clicking Approve
-  twice on a single page increments the approved arm twice;
-  that is the expected funnel-data behaviour, not a bug. The
-  deduplication boundary is the `sealedConsent` blob's TTL,
-  not Redis.
+- A double click on Approve counts once when a replay store is
+  wired (`REDIS_URL`, or forwarding mode): the second submit finds the page's `jti`
+  already claimed, re-renders the page and increments
+  `mcp_auth_replay_detected_total{kind="consent"}` instead. A click
+  on that re-rendered page is a new decision and counts. Without a
+  store, each submit within the 5-minute consent TTL counts.
 - Consent denial is not a denial-of-service signal. Use
   `mcp_auth_rate_limited_total{endpoint="authorize"}` AND
   `mcp_auth_rate_limited_total{endpoint="consent"}` for that —

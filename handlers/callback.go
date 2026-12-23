@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,26 +33,21 @@ const (
 // verifyIDTokenFunc abstracts OIDC id_token verification for testability.
 type verifyIDTokenFunc func(ctx context.Context, rawToken string) (*oidc.IDToken, error)
 
-// rfc6749AuthErrorSet is the closed set of `error` values the IdP may
-// legally return on the /authorize redirect path (RFC 6749 §4.1.2.1).
-// Anything outside this set is collapsed to `server_error` before we
-// echo it to the client.
-var rfc6749AuthErrorSet = map[string]struct{}{
-	"invalid_request":           {},
-	"invalid_client":            {},
-	"unauthorized_client":       {},
-	"access_denied":             {},
-	"unsupported_response_type": {},
-	"invalid_scope":             {},
-	"server_error":              {},
-	"temporarily_unavailable":   {},
+// relayedIdPErrors is the subset of the RFC 6749 §4.1.2.1 `error` values
+// that mean the same thing to the MCP client as to the proxy. The others
+// (invalid_scope, unauthorized_client, ...) describe the proxy's own
+// request to the IdP, which the client neither sent nor can fix.
+var relayedIdPErrors = map[string]struct{}{
+	"access_denied":           {},
+	"server_error":            {},
+	"temporarily_unavailable": {},
 }
 
-// normalizeIdPError returns the input if it is in the RFC 6749 §4.1.2.1
-// set, otherwise "server_error". Keeps attacker-controlled strings from
+// normalizeIdPError returns the input if it is in relayedIdPErrors,
+// otherwise "server_error". Keeps attacker-controlled strings from
 // reaching downstream MCP clients that pattern-match on `error`.
 func normalizeIdPError(s string) string {
-	if _, ok := rfc6749AuthErrorSet[s]; ok {
+	if _, ok := relayedIdPErrors[s]; ok {
 		return s
 	}
 	return "server_error"
@@ -161,8 +158,8 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 		// we fall through to a proxy-hosted error response (negotiated:
 		// JSON, or the page on this browser-facing route).
 		//
-		// The IdP-supplied `error` is allowlisted against RFC 6749
-		// §4.1.2.1 (anything else collapses to server_error) and
+		// The IdP-supplied `error` is allowlisted by relayedIdPErrors
+		// (anything else collapses to server_error, the log keeps it) and
 		// `error_description` is discarded and replaced with a fixed
 		// literal, so neither can smuggle attacker-controlled text
 		// through the redirect or the proxy-hosted response.
@@ -180,6 +177,7 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			// retry. Trade-off accepted: the browser that
 			// approved the flow can replay its own error redirect.
 			safeError := normalizeIdPError(idpError)
+			loggedError := zap.String("idp_error", sanitizeErrorDescription(idpError))
 			// `error_description` from a /callback hit is fully
 			// attacker-controlled — anyone can craft a /callback URL
 			// with arbitrary query params even after stealing or
@@ -204,9 +202,12 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 				if rejectForeignBrowser(w, r, logger, audience, &idpSession) {
 					return
 				}
+				logger.Info("idp_authorization_error", loggedError, zap.String("client_id", idpSession.ClientID))
 				redirectAuthzError(w, r, idpSession.RedirectURI, idpSession.OriginalState, safeError, fixedDesc, audience)
 				return
 			}
+			// Debug: with no session, any caller can write this line.
+			logger.Debug("idp_authorization_error_unmatched", loggedError)
 			writeOAuthError(w, r, http.StatusBadRequest, safeError, "authorization request could not be matched to a known session", codeSessionUnknown)
 			return
 		}
@@ -433,7 +434,7 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			// FamilyID is the refresh-rotation lineage seed. Minted
 			// here so a detected code replay can revoke the entire
 			// family of refresh tokens that derived from the first
-			// (legitimate) redemption — RFC 6749 §4.1.2 MUST.
+			// (legitimate) redemption (RFC 6749 §4.1.2 SHOULD).
 			FamilyID:      uuid.New().String(),
 			ClientID:      session.ClientID,
 			RedirectURI:   session.RedirectURI,
@@ -467,35 +468,25 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 			return
 		}
 
-		// Safely merge params even if redirect_uri already contains a query string
-		redirectParsed, err := url.Parse(session.RedirectURI)
-		if err != nil {
-			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "malformed redirect_uri", codeRedirectURIMalformed)
-			return
-		}
-		q2 := redirectParsed.Query()
-		q2.Set("code", code)
+		params := url.Values{"code": {code}}
 		if session.OriginalState != "" {
-			q2.Set("state", session.OriginalState)
+			params.Set("state", session.OriginalState)
 		}
 		// RFC 9700 §2.1.4 (mix-up defense): include the AS issuer
 		// identifier on the authorization response so a client that
 		// talks to multiple ASes can verify the response came from the
 		// AS it actually sent the request to. Value matches the
 		// `issuer` field published in RFC 8414 AS metadata.
-		q2.Set("iss", audience)
-		redirectParsed.RawQuery = q2.Encode()
-		// Fragment scrub: DCR already rejects fragment-bearing URIs at
-		// registration time, but clear here too so a future regression
-		// in that check cannot sneak code/state into the fragment (the
-		// browser would retain them in history without sending them
-		// over the wire to the RP).
-		redirectParsed.Fragment = ""
-		redirectParsed.RawFragment = ""
-		redirectURL := redirectParsed.String()
+		params.Set("iss", audience)
+		redirectURL, err := authzResponseURL(session.RedirectURI, params)
+		if err != nil {
+			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "malformed redirect_uri", codeRedirectURIMalformed)
+			return
+		}
 
 		logger.Info("callback_success", zap.String("subject", claims.Sub),
 			zap.String("client_id", session.ClientID), zap.String("redirect_uri", logRedirectURI(session.RedirectURI)))
+		noStore(w.Header())
 		http.Redirect(w, r, redirectURL, http.StatusFound)
 	}
 }
@@ -523,6 +514,7 @@ func redirectAuthzError(w http.ResponseWriter, r *http.Request, redirectURI, sta
 		writeOAuthError(w, r, http.StatusBadRequest, errCode, errDesc, codeRedirectURIMalformed)
 		return
 	}
+	noStore(w.Header())
 	http.Redirect(w, r, target, http.StatusFound) //nolint:gosec // G710: redirectURI passed exact-match validation against the registered URI upstream
 }
 
@@ -533,23 +525,55 @@ func redirectAuthzError(w http.ResponseWriter, r *http.Request, redirectURI, sta
 // renderNavInterstitial for why a form POST must not answer with a
 // cross-origin redirect.
 func authzErrorURL(redirectURI, state, errCode, errDesc, audience string) (string, error) {
+	params := url.Values{"error": {errCode}, "iss": {audience}}
+	if errDesc != "" {
+		params.Set("error_description", errDesc)
+	}
+	if state != "" {
+		params.Set("state", state)
+	}
+	return authzResponseURL(redirectURI, params)
+}
+
+// authzResponseURL adds the authorization response parameters to a
+// registered redirect_uri. The registered query is kept as written, minus
+// the keys this response sets: RFC 6749 §3.1.2 requires it, and decoding
+// it with url.ParseQuery drops pairs such as `a=1;b=2` or `a=%zz`.
+func authzResponseURL(redirectURI string, params url.Values) (string, error) {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
 		return "", err
 	}
-	q := u.Query()
-	q.Set("error", errCode)
-	if errDesc != "" {
-		q.Set("error_description", errDesc)
+	query := params.Encode()
+	if u.RawQuery != "" {
+		pieces := slices.DeleteFunc(strings.Split(u.RawQuery, "&"), func(piece string) bool {
+			key, _, _ := strings.Cut(piece, "=")
+			name, err := url.QueryUnescape(key)
+			return err == nil && params.Has(name)
+		})
+		query = strings.Join(append(pieces, query), "&")
 	}
-	if state != "" {
-		q.Set("state", state)
-	}
-	q.Set("iss", audience)
-	u.RawQuery = q.Encode()
+	u.RawQuery = escapeQueryBytes(query)
+	// Registration refuses fragments; cleared again so a regression there
+	// cannot move code or state into the fragment.
 	u.Fragment = ""
 	u.RawFragment = ""
 	return u.String(), nil
+}
+
+// escapeQueryBytes percent-encodes the bytes RFC 3986 §3.4 does not allow
+// in a query. Every "%" is left alone, valid escape or not.
+func escapeQueryBytes(q string) string {
+	var b strings.Builder
+	for i := range len(q) {
+		c := q[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("-._~!$&'()*+,;=:@/?%", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 // Sign-in rules an id_token can fail; the values are the

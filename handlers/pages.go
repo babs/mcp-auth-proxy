@@ -105,7 +105,7 @@ func init() {
 	if _, err := executePage(consentTmpl, consentPageData{}); err != nil {
 		panic("consent template does not render: " + err.Error())
 	}
-	if _, err := executePage(navInterstitialTmpl, struct{ URL string }{"https://example.invalid/"}); err != nil {
+	if _, err := executePage(navInterstitialTmpl, newNavPageData("https://example.invalid/")); err != nil {
 		panic("interstitial template does not render: " + err.Error())
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +239,13 @@ func TestDiscovery(t *testing.T) {
 		}
 	}
 
+	// RFC 8414 §3.2: claims with zero elements MUST be omitted (no
+	// scopes_supported: [] when the proxy has no scope model).
+	assertNoEmptyArrayClaims(t, "AS metadata", meta)
+	if v, present := meta["scopes_supported"]; present {
+		t.Errorf("scopes_supported = %v, want key omitted (RFC 8414 §3.2)", v)
+	}
+
 	// RFC 9207 §3 / RFC 9700 §2.1.4: when the AS emits `iss` on
 	// authorization responses, it MUST advertise the metadata flag
 	// or strict clients will skip the check.
@@ -257,6 +265,16 @@ func TestDiscovery(t *testing.T) {
 	}
 	if v, present := meta["client_id_metadata_document_supported"]; present {
 		t.Errorf("client_id_metadata_document_supported = %v with CIMD disabled, want the key absent", v)
+	}
+	assertNoEmptyArrayClaims(t, "AS metadata (CIMD disabled)", meta)
+}
+
+func assertNoEmptyArrayClaims(t *testing.T, label string, meta map[string]any) {
+	t.Helper()
+	for k, v := range meta {
+		if arr, ok := v.([]any); ok && len(arr) == 0 {
+			t.Errorf("%s: claim %q is an empty array; RFC 8414/9728 §3.2 require omitting zero-element claims", label, k)
+		}
 	}
 }
 
@@ -479,6 +497,11 @@ func TestRegister_ExplicitNoneAuthMethod(t *testing.T) {
 	}
 	if resp.TokenEndpointAuthMethod != "none" {
 		t.Errorf("expected \"none\", got %q", resp.TokenEndpointAuthMethod)
+	}
+	// RFC 7591 §3.2.1: the response states what was registered, and an
+	// absent grant_types would read as authorization_code alone.
+	if !slices.Equal(resp.GrantTypes, []string{"authorization_code", "refresh_token"}) || !slices.Equal(resp.ResponseTypes, []string{"code"}) {
+		t.Errorf("grant_types = %v, response_types = %v", resp.GrantTypes, resp.ResponseTypes)
 	}
 }
 
@@ -1413,6 +1436,10 @@ func TestResourceMetadata(t *testing.T) {
 		if !ok || len(methods) != 1 || methods[0] != "header" {
 			t.Errorf("expected bearer_methods_supported=[\"header\"], got %v", meta["bearer_methods_supported"])
 		}
+		assertNoEmptyArrayClaims(t, "root PRM", meta)
+		if v, present := meta["scopes_supported"]; present {
+			t.Errorf("scopes_supported = %v, want key omitted (RFC 9728 §3.2)", v)
+		}
 	})
 
 	// Per-resource variant per RFC 9728 §3.1: /mcp-scoped document.
@@ -1435,6 +1462,10 @@ func TestResourceMetadata(t *testing.T) {
 		servers, ok := meta["authorization_servers"].([]any)
 		if !ok || len(servers) != 1 || servers[0] != baseURL {
 			t.Errorf("expected authorization_servers=[%q], got %v", baseURL, meta["authorization_servers"])
+		}
+		assertNoEmptyArrayClaims(t, "mcp PRM", meta)
+		if v, present := meta["scopes_supported"]; present {
+			t.Errorf("scopes_supported = %v, want key omitted (RFC 9728 §3.2)", v)
 		}
 	})
 }
@@ -1693,21 +1724,12 @@ func TestCallback_OIDCErrorResponse(t *testing.T) {
 	}
 }
 
-// L4: IdP-supplied error strings outside the RFC 6749 §4.1.2.1 allowlist
-// are rewritten to server_error. error_description is truncated at 200
-// chars and stripped of non-ASCII-printable bytes.
-//
-// The sanitizer fires only on the redirect path (validated session)
-// — the no-session JSON path uses a fixed description to avoid
-// reflecting attacker-controlled text on the proxy origin. So this
-// test seeds a real session, lets the IdP-error redirect-back path
-// fire, and asserts the sanitized description lands in the redirect
-// query string.
 // TestCallback_OIDCError_AllowlistedErrorAndFixedDescription pins
 // two contracts on the validated-session IdP-error redirect:
 //
-//  1. The `error` code is allowlisted (RFC 6749 §4.1.2.1); anything
-//     outside the closed set collapses to `server_error`.
+//  1. The `error` code is limited to relayedIdPErrors (access_denied,
+//     server_error, temporarily_unavailable); anything else collapses
+//     to `server_error`.
 //  2. The `error_description` is ALWAYS the fixed proxy-owned text,
 //     never the caller-supplied one — even after the sanitizer
 //     would have admitted it. C-M1: a phisher who can craft a
@@ -1769,9 +1791,9 @@ func TestCallback_OIDCError_AllowlistedErrorAndFixedDescription(t *testing.T) {
 		},
 		{
 			name:       "crlf_description_replaced",
-			errorParam: "invalid_request",
+			errorParam: "temporarily_unavailable",
 			descParam:  "line1\r\nline2",
-			wantErr:    "invalid_request",
+			wantErr:    "temporarily_unavailable",
 		},
 	}
 
@@ -3846,7 +3868,7 @@ func TestTokenAuthCode_Replay_RevokesRotatedRefresh(t *testing.T) {
 }
 
 // TestTokenRefresh_ReplayStore_ReuseRevokesFamily verifies RFC 6749 §10.4 /
-// OAuth 2.1 §6.1 refresh-rotation-with-reuse-detection. Legitimate rotation
+// OAuth 2.1 §4.3.1 refresh-rotation-with-reuse-detection. Legitimate rotation
 // works; replaying an already-rotated refresh is detected and revokes every
 // sibling token in the family — including the freshly minted one the
 // legitimate client is holding.
@@ -4388,12 +4410,6 @@ func TestCallback_IdPError_NoSession_DoesNotReflectAttackerDescription(t *testin
 	}
 }
 
-// TestCallback_IdPError_WithSession_ForwardsDescription pins the
-// other side of the dispatch: when the state DOES decode to a valid
-// session, the registered redirect_uri is trusted, so the IdP-
-// supplied (sanitized) error_description is forwarded to the
-// client — operators of legit clients want to see why the IdP
-// refused.
 // TestCallback_IdPError_WithSession_ReplacesAttackerDescription
 // pins C-M1: even when the sealed state opens cleanly, the
 // `error_description` from /callback is fully attacker-controlled
@@ -4401,9 +4417,8 @@ func TestCallback_IdPError_NoSession_DoesNotReflectAttackerDescription(t *testin
 // The handler MUST substitute a fixed description on the redirect
 // path so the registered redirect_uri never receives
 // caller-controlled phishing text under the proxy's branding.
-// The RFC 6749 §4.1.2.1 `error` code is still allowlisted and
-// forwarded verbatim — clients need it for machine-readable
-// branching.
+// An `error` code in relayedIdPErrors is still forwarded: clients need
+// it for machine-readable branching.
 func TestCallback_IdPError_WithSession_ReplacesAttackerDescription(t *testing.T) {
 	tm := newTestTokenManager(t)
 	logger := zap.NewNop()

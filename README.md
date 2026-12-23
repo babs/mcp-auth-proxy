@@ -87,7 +87,7 @@ already wired up, see [Demo stack](#demo-stack).
   tokens) is AEAD-sealed into opaque strings; scale horizontally by
   sharing one secret.
 - **Redis-backed replay defense** — single-use authorization codes,
-  refresh-rotation reuse detection (OAuth 2.1 §6.1), single-use
+  refresh-rotation reuse detection (OAuth 2.1 §4.3.1), single-use
   consent and callback-state tokens.
 - **Per-IP rate limiting** (`RATE_LIMIT_ENABLED=true`; `=false` fails startup under `PROD_MODE`) on every pre-auth endpoint, **per-subject
   concurrency caps** on the authenticated route, `email_verified`

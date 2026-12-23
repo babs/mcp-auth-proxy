@@ -617,9 +617,12 @@ func TestConsent_InterstitialEscapesTargetURL(t *testing.T) {
 	if len(u.Query()) < 2 {
 		t.Errorf("expected multi-param IdP URL, got %q", u.String())
 	}
-	// Anchor fallback must carry the identical escaped URL.
-	if !strings.Contains(body, `<a href="`+rawAttr+`"`) {
-		t.Errorf("anchor href does not match the meta refresh target")
+	// The anchor fallback must carry the same URL. Compared after HTML
+	// decoding: the two attributes escape "+" differently.
+	_, rest, _ = strings.Cut(body, `<a href="`)
+	href, _, _ := strings.Cut(rest, `"`)
+	if html.UnescapeString(href) != html.UnescapeString(rawAttr) {
+		t.Errorf("anchor href %q does not match the meta refresh target %q", href, rawAttr)
 	}
 }
 

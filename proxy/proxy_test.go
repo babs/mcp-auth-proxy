@@ -255,7 +255,7 @@ func TestProxy_Follows307Redirect(t *testing.T) {
 	}
 }
 
-// TestDirector_StripsForwardingHeaders verifies H2: the Director removes all
+// TestDirector_StripsForwardingHeaders verifies H2: Rewrite removes all
 // inbound forwarding/IP headers and arbitrary X-User-* headers before they
 // reach the upstream, while still injecting the proxy-owned identity headers.
 func TestDirector_StripsForwardingHeaders(t *testing.T) {
@@ -645,7 +645,7 @@ func TestRedirectFollow_SchemeDowngradeRefused(t *testing.T) {
 // operator configures UPSTREAM_AUTHORIZATION, the proxy sends the
 // full header value verbatim to the backend on every request, and
 // overrides (not appends to) the MCP client's own Authorization
-// header which is always stripped by the Director first.
+// header which is always stripped in Rewrite first.
 func TestProxy_UpstreamAuthorization_Injected(t *testing.T) {
 	var gotAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -710,7 +710,7 @@ func TestProxy_UpstreamAuthorization_EmptyStripsAuth(t *testing.T) {
 // MCP-client bearer credential must be removed on the first hop AND
 // every redirect hop, regardless of whether UPSTREAM_AUTHORIZATION
 // is set. The strip lives in sanitizeRequestHeaders so a future
-// change that adds per-request Authorization in the Director
+// change that adds per-request Authorization in Rewrite
 // (e.g. on-behalf-of token) cannot leak the credential across the
 // redirect by forgetting to mirror the strip on the cloned request.
 func TestProxy_ClientBearerStrippedOnEveryHop(t *testing.T) {

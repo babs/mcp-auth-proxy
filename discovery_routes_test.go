@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -47,6 +49,11 @@ func TestRegisterDiscoveryRoutes(t *testing.T) {
 		{"openid_mcp_404", http.MethodGet, "/.well-known/openid-configuration/mcp", http.StatusNotFound},
 		{"mcp_wellknown_as_404", http.MethodGet, "/mcp/.well-known/oauth-authorization-server", http.StatusNotFound},
 		{"mcp_wellknown_openid_404", http.MethodGet, "/mcp/.well-known/openid-configuration", http.StatusNotFound},
+		// RFC 9110 §9.1: HEAD wherever GET serves metadata.
+		{"prm_root_head", http.MethodHead, "/.well-known/oauth-protected-resource", http.StatusOK},
+		{"prm_mcp_head", http.MethodHead, "/.well-known/oauth-protected-resource/mcp", http.StatusOK},
+		{"as_root_head", http.MethodHead, "/.well-known/oauth-authorization-server", http.StatusOK},
+		{"as_mcp_compat_head", http.MethodHead, "/.well-known/oauth-authorization-server/mcp", http.StatusOK},
 		// HEAD and POST on the 404 carve-outs must also return 404, not
 		// fall through to the auth-gated catch-all (M1 regression guard).
 		{"openid_head_404", http.MethodHead, "/.well-known/openid-configuration", http.StatusNotFound},
@@ -235,5 +242,53 @@ func TestRegisterDiscoveryRoutes_LimiterApplied(t *testing.T) {
 	}
 	if called != len(paths) {
 		t.Errorf("limiter invoked %d times, want %d (%v)", called, len(paths), paths)
+	}
+}
+
+// TestDiscoveryHEAD_OnTheWire checks through a real server what a recorder
+// cannot: no body, the GET's headers, one rate-limit bucket for both.
+func TestDiscoveryHEAD_OnTheWire(t *testing.T) {
+	r := chi.NewRouter()
+	limit := rateLimiter(3, time.Minute, "discovery", keyByRemoteAddr)
+	registerDiscoveryRoutes(r, "https://proxy.example.test", "/mcp", "", limit, false)
+	installMethodNotAllowed(r)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	type answer struct {
+		status int
+		header http.Header
+		length int64
+		body   []byte
+	}
+	do := func(method string) answer {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+"/.well-known/oauth-authorization-server", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer{resp.StatusCode, resp.Header, resp.ContentLength, body}
+	}
+	get, head := do(http.MethodGet), do(http.MethodHead)
+	if head.status != http.StatusOK || len(head.body) != 0 {
+		t.Errorf("HEAD: status %d, %d body bytes", head.status, len(head.body))
+	}
+	if g, h := get.header.Get("Content-Type"), head.header.Get("Content-Type"); g != h || get.length != head.length {
+		t.Errorf("HEAD headers differ: %q/%d, GET %q/%d", h, head.length, g, get.length)
+	}
+	if allow := do(http.MethodPost).header.Get("Allow"); allow != "GET, HEAD" {
+		t.Errorf("Allow = %q, want GET, HEAD", allow)
+	}
+	do(http.MethodHead)
+	if got := do(http.MethodGet).status; got != http.StatusTooManyRequests {
+		t.Errorf("GET after 3 requests: %d, want 429 (HEAD must share the bucket)", got)
 	}
 }
