@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,11 +14,13 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/babs/mcp-auth-proxy/config"
 	"github.com/babs/mcp-auth-proxy/middleware"
 	"github.com/babs/mcp-auth-proxy/token"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // setIDTokenClaims injects a raw claims JSON into an *oidc.IDToken so
@@ -271,22 +274,35 @@ func TestH3_CallbackRejectsNonceMismatch(t *testing.T) {
 
 // --- M5 — DCR redirect_uris count + length caps ---
 
-// TestRegister_RejectsTooManyRedirectURIs pins the count cap at 5.
+// TestRegister_RejectsTooManyRedirectURIs pins the default count cap (20)
+// and verifies both the accepted boundary and the rejection log.
 func TestRegister_RejectsTooManyRedirectURIs(t *testing.T) {
 	tm := newTestTokenManager(t)
-	uris := []string{
-		"https://a.example.com/cb",
-		"https://b.example.com/cb",
-		"https://c.example.com/cb",
-		"https://d.example.com/cb",
-		"https://e.example.com/cb",
-		"https://f.example.com/cb",
+	makeURIs := func(n int) []string {
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("https://app-%d.example.com/cb", i)
+		}
+		return out
 	}
-	body, _ := json.Marshal(map[string]any{"redirect_uris": uris, "client_name": "too-many"})
+
+	// Default cap (20) is accepted.
+	okBody, _ := json.Marshal(map[string]any{"redirect_uris": makeURIs(config.DefaultMaxRedirectURIs), "client_name": "at-cap"})
+	okReq := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(string(okBody)))
+	okReq.Header.Set("Content-Type", "application/json")
+	okRR := httptest.NewRecorder()
+	Register(tm, zap.NewNop(), testBaseURL, RegisterConfig{ClientTTL: DefaultClientTTL})(okRR, okReq)
+	if okRR.Code != http.StatusCreated {
+		t.Fatalf("M5 count cap at %d: expected 201, got %d: %s", config.DefaultMaxRedirectURIs, okRR.Code, okRR.Body.String())
+	}
+
+	// Default cap + 1 (21) is rejected with a structured Warn log.
+	core, logs := observer.New(zap.WarnLevel)
+	body, _ := json.Marshal(map[string]any{"redirect_uris": makeURIs(config.DefaultMaxRedirectURIs + 1), "client_name": "too-many"})
 	req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
-	Register(tm, zap.NewNop(), testBaseURL, RegisterConfig{ClientTTL: DefaultClientTTL})(rr, req)
+	Register(tm, zap.New(core), testBaseURL, RegisterConfig{ClientTTL: DefaultClientTTL})(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("M5 count cap: expected 400, got %d: %s", rr.Code, rr.Body.String())
@@ -295,6 +311,15 @@ func TestRegister_RejectsTooManyRedirectURIs(t *testing.T) {
 	_ = json.NewDecoder(rr.Body).Decode(&oe)
 	if oe.Error != "invalid_redirect_uri" {
 		t.Errorf("M5 count cap: expected invalid_redirect_uri, got %q", oe.Error)
+	}
+	entries := logs.FilterMessage("register_rejected").All()
+	if len(entries) != 1 {
+		t.Fatalf("M5 count cap: expected 1 register_rejected log, got %d", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["reason"] != "redirect_uris_too_many" || fields["error"] != "invalid_redirect_uri" ||
+		fields["count"] != int64(config.DefaultMaxRedirectURIs+1) || fields["max"] != int64(config.DefaultMaxRedirectURIs) {
+		t.Errorf("M5 count cap log fields = %v", fields)
 	}
 }
 

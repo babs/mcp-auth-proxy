@@ -2265,6 +2265,48 @@ func TestLoad_GroupsClaimMaxBytes(t *testing.T) {
 	}
 }
 
+func TestLoad_MaxRedirectURIs(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     string
+		want    int
+		wantErr string
+	}{
+		{"default when unset", "", DefaultMaxRedirectURIs, ""},
+		{"accepted mid-range", "10", 10, ""},
+		{"accepted at floor", "1", 1, ""},
+		{"accepted at ceiling", "100", MaxRedirectURIsCap, ""},
+		{"zero rejected", "0", 0, "must be >= 1"},
+		{"negative rejected", "-5", 0, "must be >= 1"},
+		{"above ceiling rejected", "101", 0, "must be <= 100"},
+		{"non-integer rejected", "ten", 0, "must be an integer"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setAllRequired(t)
+			if tc.raw != "" {
+				t.Setenv("MAX_REDIRECT_URIS", tc.raw)
+			}
+			cfg, err := Load()
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("MAX_REDIRECT_URIS=%q should fail startup", tc.raw)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error should contain %q, got %q", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.MaxRedirectURIs != tc.want {
+				t.Errorf("MaxRedirectURIs = %d, want %d", cfg.MaxRedirectURIs, tc.want)
+			}
+		})
+	}
+}
+
 // The GROUPS_CLAIM_MAX_BYTES ceiling exists so a budget the config
 // accepts still mints a token that fits the server's header block. Both
 // bounds are DERIVED here, never restated: an earlier version of this

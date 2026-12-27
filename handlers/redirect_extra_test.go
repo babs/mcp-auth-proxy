@@ -390,10 +390,13 @@ func TestCustomSchemeRedirect_ErrorEnvelope(t *testing.T) {
 }
 
 // TestCheckCustomRedirect_DistinctDescriptions pins one fixed
-// description per Check error, none falling through to the default.
+// description and one distinct rejection log reason per Check error,
+// none falling through to the default.
 func TestCheckCustomRedirect_DistinctDescriptions(t *testing.T) {
 	const fallback = "redirect_uri is not allowed"
-	seen := map[string]error{}
+	seenDesc := map[string]error{}
+	seenReason := map[string]error{}
+	sampleURL, _ := url.Parse("myapp://host.example/cb?token=secret")
 	for _, err := range []error{
 		config.ErrRedirectNotAllowlisted,
 		config.ErrRedirectNoHostOrPath,
@@ -403,8 +406,9 @@ func TestCheckCustomRedirect_DistinctDescriptions(t *testing.T) {
 		config.ErrRedirectNonCanonical,
 		errors.New("unmapped"),
 	} {
+		core, logs := observer.New(zap.WarnLevel)
 		rr := httptest.NewRecorder()
-		if checkCustomRedirect(rr, httptest.NewRequest(http.MethodPost, "/register", nil), err) {
+		if checkCustomRedirect(rr, httptest.NewRequest(http.MethodPost, "/register", nil), zap.New(core), sampleURL, err) {
 			t.Fatalf("%v: accepted", err)
 		}
 		var oe OAuthError
@@ -414,19 +418,41 @@ func TestCheckCustomRedirect_DistinctDescriptions(t *testing.T) {
 		if oe.Error != "invalid_redirect_uri" {
 			t.Errorf("%v: error = %q", err, oe.Error)
 		}
-		if prev, dup := seen[oe.ErrorDescription]; dup {
+		if prev, dup := seenDesc[oe.ErrorDescription]; dup {
 			t.Errorf("%v and %v share description %q", prev, err, oe.ErrorDescription)
 		}
-		seen[oe.ErrorDescription] = err
+		seenDesc[oe.ErrorDescription] = err
 		if (oe.ErrorDescription == fallback) != (err.Error() == "unmapped") {
 			t.Errorf("%v: description %q, fallback only for unmapped errors", err, oe.ErrorDescription)
 		}
 		if mapped := err.Error() != "unmapped" && !errors.Is(err, config.ErrRedirectNotAllowlisted); mapped && oe.ErrorDescription != "redirect_uri "+err.Error() {
 			t.Errorf("description %q != \"redirect_uri \" + %q", oe.ErrorDescription, err.Error())
 		}
+		entries := logs.FilterMessage("register_rejected").All()
+		if len(entries) != 1 || logs.Len() != 1 {
+			t.Fatalf("%v: got %d register_rejected logs (%d total), want 1", err, len(entries), logs.Len())
+		}
+		fields := entries[0].ContextMap()
+		reason, _ := fields["reason"].(string)
+		if reason == "" || fields["error"] != "invalid_redirect_uri" || fields["scheme"] != "myapp" {
+			t.Errorf("%v: log fields = %v, want non-empty reason, error=invalid_redirect_uri, scheme=myapp", err, fields)
+		}
+		if prev, dup := seenReason[reason]; dup {
+			t.Errorf("%v and %v share log reason %q", prev, err, reason)
+		}
+		seenReason[reason] = err
+		for k, v := range fields {
+			if s, ok := v.(string); ok && strings.Contains(s, "secret") {
+				t.Errorf("%v: log field %s = %q leaked query", err, k, s)
+			}
+		}
 	}
-	if !checkCustomRedirect(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/register", nil), nil) {
+	core, logs := observer.New(zap.WarnLevel)
+	if !checkCustomRedirect(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/register", nil), zap.New(core), sampleURL, nil) {
 		t.Error("nil error rejected")
+	}
+	if logs.Len() != 0 {
+		t.Errorf("nil error emitted unexpected logs: %v", logs.All())
 	}
 }
 

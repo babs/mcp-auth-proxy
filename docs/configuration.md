@@ -67,14 +67,15 @@ secure production posture (`PROD_MODE=true`); flags listed here as
 
 ## Limits
 
-Not configurable; stated here because they are the ones an operator
-meets in an incident.
+Fixed unless the row names a variable; stated here because they are
+the ones an operator meets in an incident.
 
 | Limit | Value | On exceed |
 | --- | --- | --- |
 | Request headers (both listeners) | 64 KB total | `431 Request Header Fields Too Large`, answered by net/http **before** any middleware — so it appears in no access log and no metric |
 | Request body (POST endpoints) | 1 MB | `413` + `error_code=consent_body_too_large` on `/consent`; `invalid_request` elsewhere |
 | `groups` claim inside an access token | 32 KB default, `GROUPS_CLAIM_MAX_BYTES`; minus the IdP access token's length with `UPSTREAM_FORWARD_IDP_TOKEN=true` | Truncated at mint time, keeping the user's own token inside the 64 KB header budget. At 32 KB that is ~295 long AD DNs, ~520 typical ones, ~885 Entra GUIDs or ~2110 short names — the count depends on your directory's naming scheme, which is why it is tunable. In forwarding mode an 8 KB IdP access token leaves 24 KB, so a quarter fewer groups fit. **Authorization-visible:** the claim is forwarded upstream as `X-User-Groups`, and `ALLOWED_GROUPS` was already checked against the full list, so a truncated user passes this proxy and may still be refused by the MCP server. Non-zero `mcp_auth_groups_claim_truncated_total` warrants investigation; the `groups_claim_truncated` WARN names the subject |
+| Sealed `client_id` (`POST /register`) & `redirect_uris` | 16 KiB (`open()` cap); 512 bytes per `redirect_uri`, 512 bytes for `client_name`, count capped by `MAX_REDIRECT_URIS` (default 20, see Advanced); CIMD documents also capped at 5 KiB | `400 invalid_client_metadata` / `invalid_redirect_uri` with a `register_rejected` WARN naming the `reason` (or `register_redirect_uri_not_allowlisted` for `REDIRECT_URIS_ALLOWLIST` refusals); CIMD rejects with `client_metadata_invalid` / `client_metadata_unavailable` |
 
 ## Rate limiting and proxy headers
 
@@ -123,6 +124,12 @@ control.
 | `ACCESS_LOG_SKIP_RE` | (empty) | **Go [RE2](https://pkg.go.dev/regexp/syntax) regexp** matched against `r.URL.Path` on the **public listener only**. Matching paths suppress the access-log line; handler response, Prometheus counters, and panic recovery are unaffected. Invalid pattern fails startup. RE2 is linear-time — no ReDoS. Typical: `^/healthz$` (liveness probe noise). **Always anchor with `^…$`** unless intentionally substring-matching: `healthz` (no anchors) also matches `/mcp/healthz-tool`. |
 | `MCP_TOOL_METRICS` | `false` | Emit per-tool Prometheus counters (`mcp_auth_rpc_calls_total{tool}`, etc.) on JSON-RPC `tools/call` requests. Disabled by default — the `tool` label increases series cardinality and reveals workflow patterns. |
 | `MCP_TOOL_METRICS_MAX_CARDINALITY` | `256` | Cap on distinct `tool` label values. Names past the cap collapse into `_overflow`; unparsed names land in `_unknown`. `0` disables the cap (only safe when the upstream enforces a tool allowlist). Only meaningful when `MCP_TOOL_METRICS=true`. |
+
+## Advanced
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_REDIRECT_URIS` | `20` | Maximum number of `redirect_uris` accepted per client registration (`POST /register`) and per Client ID Metadata Document. Integer in `[1, 100]`; values outside that range fail startup. Logged in `startup_config.max_redirect_uris`. `POST /register` also checks that the sealed `client_id` fits `open()`'s 16 KiB cap (20 × 512-byte unescaped URIs + 512-byte `client_name` seal to ~14.4 KiB); higher counts work for shorter URIs, and an oversized registration fails at `/register` with `400 invalid_client_metadata` instead of minting an unopenable `client_id`. CIMD documents also stay subject to the 5 KiB document size cap. |
 
 ---
 

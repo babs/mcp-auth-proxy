@@ -60,7 +60,7 @@ func TestCIMDPublicMethodNegotiation(t *testing.T) {
 		{"wrong grant", jwt + both + `,"grant_types":["client_credentials"]`, cimdDocInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, ce := parseCIMDDocument([]byte(base+tc.fields+"}"), id, config.RedirectAllowlist{}, config.WebRedirectAllowlist{})
+			_, ce := parseCIMDDocument([]byte(base+tc.fields+"}"), id, config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, 0)
 			if tc.want == cimdOK {
 				if ce != nil {
 					t.Fatalf("got error %#v, want accepted", ce)

@@ -99,6 +99,7 @@ func main() {
 		zap.Strings("oidc_extra_scopes", cfg.OIDCExtraScopes),
 		zap.Strings("redirect_uris_extra", cfg.RedirectURIsExtra.Entries()),
 		zap.Strings("redirect_uris_allowlist", cfg.RedirectURIsAllowlist.Entries()),
+		zap.Int("max_redirect_uris", cfg.MaxRedirectURIs),
 		zap.String("access_log_skip_re", accessLogSkipPattern(cfg.AccessLogSkipRE)),
 		// Surface the per-tool metrics toggle so an operator inspecting
 		// startup logs can confirm `MCP_TOOL_METRICS=true` actually took
@@ -1075,6 +1076,7 @@ func newRegisterConfig(cfg *config.Config) handlers.RegisterConfig {
 		ClientTTL:             cfg.ClientRegistrationTTL,
 		RedirectURIsExtra:     cfg.RedirectURIsExtra,
 		RedirectURIsAllowlist: cfg.RedirectURIsAllowlist,
+		MaxRedirectURIs:       cfg.MaxRedirectURIs,
 	}
 }
 
@@ -1084,7 +1086,9 @@ func newCIMDResolver(cfg *config.Config, logger *zap.Logger) *handlers.CIMDResol
 	if !cfg.CIMDEnabled {
 		return nil
 	}
-	return handlers.NewCIMDResolver(logger, cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist, cfg.CIMDAllowedHosts, handlers.CIMDResolverOptions{})
+	r := handlers.NewCIMDResolver(logger, cfg.RedirectURIsExtra, cfg.RedirectURIsAllowlist, cfg.CIMDAllowedHosts, handlers.CIMDResolverOptions{})
+	r.SetMaxRedirectURIs(cfg.MaxRedirectURIs)
+	return r
 }
 
 // newAuthorizeConfig builds the /authorize settings; same fail-open

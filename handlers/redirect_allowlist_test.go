@@ -193,44 +193,67 @@ func TestRegister_RedirectURIsAllowlistLogsRefusal(t *testing.T) {
 }
 
 // TestWriteRedirectShapeError_DistinctDescriptions pins one fixed
-// description per config.CheckRedirectShape error, none falling through
-// to the default.
+// description and one distinct rejection log reason per
+// config.CheckRedirectShape error, none falling through to the default.
 func TestWriteRedirectShapeError_DistinctDescriptions(t *testing.T) {
 	const fallback = "redirect_uri is not allowed"
 	unmapped := errors.New("unmapped")
-	seen := map[string]error{}
-	for _, err := range []error{
-		config.ErrRedirectTooLong,
-		config.ErrRedirectMalformed,
-		config.ErrRedirectOpaque,
-		config.ErrRedirectNoHost,
-		config.ErrRedirectFragment,
-		config.ErrRedirectUserinfo,
-		config.ErrRedirectHTTPNotLoopback,
-		unmapped,
+	seenDesc := map[string]error{}
+	seenReason := map[string]error{}
+	for _, tc := range []struct {
+		err error
+		raw string
+	}{
+		{config.ErrRedirectTooLong, "https://app.example/" + strings.Repeat("a", config.MaxRedirectURILength) + "?secret=tok"},
+		{config.ErrRedirectMalformed, "https://app.example/%zz?secret=tok"},
+		{config.ErrRedirectOpaque, "https:user:secret@opaque/cb?secret=tok"},
+		{config.ErrRedirectNoHost, "https:///cb?secret=tok"},
+		{config.ErrRedirectFragment, "https://app.example/cb?secret=tok#fragsecret"},
+		{config.ErrRedirectUserinfo, "https://user:secret@app.example/cb?secret=tok"},
+		{config.ErrRedirectHTTPNotLoopback, "http://app.example/cb?secret=tok"},
+		{unmapped, "https://app.example/cb?secret=tok"},
 	} {
+		core, logs := observer.New(zap.WarnLevel)
 		rr := httptest.NewRecorder()
-		writeRedirectShapeError(rr, httptest.NewRequest(http.MethodPost, "/register", nil), err)
+		writeRedirectShapeError(rr, httptest.NewRequest(http.MethodPost, "/register", nil), zap.New(core), tc.raw, tc.err)
 		var oe OAuthError
 		if decErr := json.NewDecoder(rr.Body).Decode(&oe); decErr != nil {
 			t.Fatalf("decode: %v", decErr)
 		}
 		if oe.Error != "invalid_redirect_uri" {
-			t.Errorf("%v: error = %q", err, oe.Error)
+			t.Errorf("%v: error = %q", tc.err, oe.Error)
 		}
-		if prev, dup := seen[oe.ErrorDescription]; dup {
-			t.Errorf("%v and %v share description %q", prev, err, oe.ErrorDescription)
+		if prev, dup := seenDesc[oe.ErrorDescription]; dup {
+			t.Errorf("%v and %v share description %q", prev, tc.err, oe.ErrorDescription)
 		}
-		seen[oe.ErrorDescription] = err
-		if (oe.ErrorDescription == fallback) != (err == unmapped) {
-			t.Errorf("%v: description %q, fallback only for unmapped errors", err, oe.ErrorDescription)
+		seenDesc[oe.ErrorDescription] = tc.err
+		if (oe.ErrorDescription == fallback) != (tc.err == unmapped) {
+			t.Errorf("%v: description %q, fallback only for unmapped errors", tc.err, oe.ErrorDescription)
 		}
-		want := "redirect_uri " + err.Error()
-		if err == config.ErrRedirectMalformed {
+		want := "redirect_uri " + tc.err.Error()
+		if tc.err == config.ErrRedirectMalformed {
 			want = "malformed redirect_uri"
 		}
-		if err != unmapped && oe.ErrorDescription != want {
-			t.Errorf("%v: description %q, want %q", err, oe.ErrorDescription, want)
+		if tc.err != unmapped && oe.ErrorDescription != want {
+			t.Errorf("%v: description %q, want %q", tc.err, oe.ErrorDescription, want)
+		}
+		entries := logs.FilterMessage("register_rejected").All()
+		if len(entries) != 1 || logs.Len() != 1 {
+			t.Fatalf("%v: got %d register_rejected logs (%d total), want 1", tc.err, len(entries), logs.Len())
+		}
+		fields := entries[0].ContextMap()
+		reason, _ := fields["reason"].(string)
+		if reason == "" || fields["error"] != "invalid_redirect_uri" {
+			t.Errorf("%v: log fields = %v, want non-empty reason and error=invalid_redirect_uri", tc.err, fields)
+		}
+		if prev, dup := seenReason[reason]; dup {
+			t.Errorf("%v and %v share log reason %q", prev, tc.err, reason)
+		}
+		seenReason[reason] = tc.err
+		for k, v := range fields {
+			if s, ok := v.(string); ok && strings.Contains(s, "secret") {
+				t.Errorf("%v: log field %s = %q leaked secret", tc.err, k, s)
+			}
 		}
 	}
 }

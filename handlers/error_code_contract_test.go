@@ -371,6 +371,7 @@ var descToCode = map[string]string{
 	"Consent: request body exceeds the 1 MB cap":                                                           codeConsentBodyTooLarge,
 	"Consent: this consent endpoint does not authenticate clients; retry without the Authorization header": codeConsentAuthHeaderPresent,
 	"MethodNotAllowed: this endpoint does not accept that HTTP method":                                     codeMethodNotAllowed,
+	"Register: client metadata exceeds maximum sealed size":/* no code */ "",
 	"Register: client_name exceeds maximum length":/* no code */ "",
 	"Register: client_name must not contain control bytes or commas":/* no code */ "",
 	"Register: failed to register client":/* no code */ "",

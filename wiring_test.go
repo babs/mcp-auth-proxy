@@ -199,17 +199,22 @@ func TestRedirectPolicyWiring(t *testing.T) {
 		ResourceName:          "Example MCP",
 		RedirectURIsExtra:     extra,
 		RedirectURIsAllowlist: allow,
+		MaxRedirectURIs:       7,
 	}
 
 	rc := newRegisterConfig(cfg)
 	if rc.ClientTTL != time.Hour ||
+		rc.MaxRedirectURIs != 7 ||
 		!slices.Equal(rc.RedirectURIsAllowlist.Entries(), allow.Entries()) ||
 		!slices.Equal(rc.RedirectURIsExtra.Entries(), extra.Entries()) {
 		t.Errorf("register config = %+v", rc)
 	}
-	cimd := newCIMDResolver(&config.Config{CIMDEnabled: true}, zap.NewNop())
+	cimd := newCIMDResolver(&config.Config{CIMDEnabled: true, MaxRedirectURIs: 7}, zap.NewNop())
 	if cimd == nil || newCIMDResolver(&config.Config{}, zap.NewNop()) != nil {
 		t.Fatal("newCIMDResolver must follow CIMDEnabled")
+	}
+	if cimd.MaxRedirectURIs() != 7 {
+		t.Errorf("cimd.MaxRedirectURIs() = %d, want 7", cimd.MaxRedirectURIs())
 	}
 	ac := newAuthorizeConfig(cfg, cimd)
 	if ac.CIMD != cimd {

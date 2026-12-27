@@ -37,10 +37,11 @@ var ErrTokenExpired = errors.New("token expired")
 const sealRotationThreshold uint64 = 1 << 28
 
 // maxSealedLen caps the base64-encoded length open() will accept.
-// 16 KiB is roughly 100x the largest sealed payload this codebase ever
-// produces (sealedClient with 5×512-char redirect URIs + 512-char
-// client_name JSON-marshalled and AES-GCM-sealed lands around 5 KiB),
-// so legitimate traffic never approaches the cap. The bound exists so
+// 16 KiB accommodates the default sealedClient worst case (20×512-byte
+// unescaped redirect URIs + 512-byte client_name JSON-marshalled and
+// AES-GCM-sealed lands around 14.4 KiB); POST /register also checks
+// FitsOpenCap so higher MAX_REDIRECT_URIS values or heavy JSON escaping
+// cannot mint a client_id open() would later refuse. The bound exists so
 // a caller cannot force open() into seconds of base64-decode + AEAD-
 // authenticate work on a multi-megabyte input — production HTTP
 // handlers cap request bodies / headers separately, but the fuzz
