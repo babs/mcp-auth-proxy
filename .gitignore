@@ -20,3 +20,8 @@ manifests/docker-compose/.env
 SECURITY_AUDIT_REDTEAM.md
 PLAN_AUDIT_LOGGING.md
 .claude/scratchpad/
+
+# Hugo docs site build output
+site/public/
+site/resources/
+site/.hugo_build.lock

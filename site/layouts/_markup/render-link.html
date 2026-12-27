@@ -1,0 +1,81 @@
+{{- $dest := .Destination -}}
+{{- $url := urls.Parse "" -}}
+{{- $parsedURL := false -}}
+{{- with try (urls.Parse $dest) -}}
+  {{- with .Err -}}
+  {{- else -}}
+    {{- $url = .Value -}}
+    {{- $parsedURL = true -}}
+  {{- end -}}
+{{- end -}}
+{{- $query := cond $url.RawQuery (printf "?%s" $url.RawQuery) "" -}}
+{{- $fragment := cond $url.Fragment (printf "#%s" $url.Fragment) "" -}}
+{{- $resolved := false -}}
+{{- $repoBlobBase := "https://github.com/babs/mcp-auth-proxy/blob/master/" -}}
+
+{{/* Map canonical repo docs to their Hugo site paths so relative links inside mounted docs never break. */}}
+{{- $repoDocMap := dict
+  "docs/configuration.md" "/docs/reference/configuration"
+  "specs.md" "/docs/reference/architecture"
+  "docs/conformance.md" "/docs/reference/conformance"
+  "docs/redis-production.md" "/docs/redis-production"
+  "docs/threat-model.md" "/docs/security/threat-model"
+  "SECURITY.md" "/docs/security/policy"
+  "docs/release-checklist.md" "/docs/release-checklist"
+  "docs/runbooks" "/docs/runbooks"
+  "docs/runbooks/README.md" "/docs/runbooks"
+  "docs/runbooks/key-rotation.md" "/docs/runbooks/key-rotation"
+  "docs/runbooks/revoke.md" "/docs/runbooks/revoke"
+  "docs/runbooks/redis-outage.md" "/docs/runbooks/redis-outage"
+  "docs/runbooks/idp-outage.md" "/docs/runbooks/idp-outage"
+  "docs/runbooks/consent-denials.md" "/docs/runbooks/consent-denials"
+  "docs/runbooks/client-registration-expired.md" "/docs/runbooks/client-registration-expired"
+-}}
+
+{{- if and $parsedURL $dest (not $url.IsAbs) $url.Path (not (hasPrefix $dest "#")) -}}
+  {{- with .PageInner.Params.repoSource -}}
+    {{- $repoDir := path.Dir . -}}
+    {{- $repoRel := strings.TrimPrefix "./" (path.Clean (path.Join $repoDir $url.Path)) -}}
+    {{- with index $repoDocMap $repoRel -}}
+      {{- with site.GetPage . -}}
+        {{- $dest = printf "%s%s%s" .RelPermalink $query $fragment -}}
+        {{- $resolved = true -}}
+      {{- end -}}
+    {{- else -}}
+      {{- $dest = printf "%s%s%s%s" $repoBlobBase $repoRel $query $fragment -}}
+      {{- $resolved = true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{- if and $parsedURL (not $resolved) $dest (not $url.IsAbs) $url.Path (strings.HasSuffix $url.Path ".md") -}}
+  {{- $pagePath := strings.TrimSuffix ".md" $url.Path -}}
+  {{- if hasPrefix $pagePath "/" -}}
+    {{- $pagePath = strings.TrimPrefix "/" $pagePath -}}
+  {{- else if .PageInner.File -}}
+    {{- $pagePath = path.Join .PageInner.File.Dir $pagePath -}}
+  {{- end -}}
+  {{- with .PageInner.GetPage $pagePath -}}
+    {{- $dest = printf "%s%s%s" .RelPermalink $query $fragment -}}
+    {{- $resolved = true -}}
+  {{- end -}}
+{{- end -}}
+
+{{- if and $parsedURL (not $resolved) $dest (hasPrefix $dest "/") -}}
+  {{- with or (.PageInner.GetPage $url.Path) (.PageInner.Resources.Get $url.Path) (resources.Get $url.Path) -}}
+    {{- $dest = printf "%s%s%s" .RelPermalink $query $fragment -}}
+  {{- else -}}
+    {{- $hasBasePrefix := and (ne site.Home.RelPermalink "/") (hasPrefix $dest site.Home.RelPermalink) -}}
+    {{- if not $hasBasePrefix -}}
+      {{- $dest = (relURL (strings.TrimPrefix "/" $dest)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
+{{- $isExternal := or (strings.HasPrefix $dest "http://") (strings.HasPrefix $dest "https://") -}}
+<a href="{{ $dest | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}{{ if $isExternal }} target="_blank" rel="noopener"{{ end }}>
+  {{- .Text | safeHTML -}}
+  {{- if and .Page.Site.Params.externalLinkDecoration $isExternal -}}
+    {{- partial "utils/icon.html" (dict "name" "arrow-up-right" "attributes" `class="hx:inline hx:rtl:rotate-270 hx:align-baseline" height="1em" aria-hidden="true"`) -}}
+  {{- end -}}
+</a>{{- /* trim EOF newline */ -}}

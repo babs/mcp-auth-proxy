@@ -1,0 +1,45 @@
+{{- $editBase := "https://github.com/babs/mcp-auth-proxy/edit/master/" -}}
+
+{{- $pages := slice
+  (dict "src" "docs/redis-production.md" "path" "redis-production" "title" "Redis in production" "linkTitle" "Redis in production" "weight" 30)
+  (dict "src" "docs/configuration.md" "path" "reference/configuration" "title" "Configuration reference" "linkTitle" "Configuration" "weight" 10)
+  (dict "src" "specs.md" "path" "reference/architecture" "title" "Architecture and specification" "linkTitle" "Architecture & spec" "weight" 20)
+  (dict "src" "docs/conformance.md" "path" "reference/conformance" "title" "Standards conformance" "linkTitle" "Conformance" "weight" 30)
+  (dict "src" "docs/threat-model.md" "path" "security/threat-model" "title" "Threat model" "linkTitle" "Threat model" "weight" 10 "toc" false)
+  (dict "src" "SECURITY.md" "path" "security/policy" "title" "Security policy" "linkTitle" "Security policy" "weight" 20)
+  (dict "src" "docs/release-checklist.md" "path" "release-checklist" "title" "Release checklist" "linkTitle" "Release checklist" "weight" 70)
+  (dict "src" "docs/runbooks/key-rotation.md" "path" "runbooks/key-rotation" "title" "Rotate TOKEN_SIGNING_SECRET" "linkTitle" "Key rotation" "weight" 10)
+  (dict "src" "docs/runbooks/revoke.md" "path" "runbooks/revoke" "title" "Bulk token revocation" "linkTitle" "Bulk revocation" "weight" 20)
+  (dict "src" "docs/runbooks/redis-outage.md" "path" "runbooks/redis-outage" "title" "Redis outage" "linkTitle" "Redis outage" "weight" 30)
+  (dict "src" "docs/runbooks/idp-outage.md" "path" "runbooks/idp-outage" "title" "IdP outage" "linkTitle" "IdP outage" "weight" 40)
+  (dict "src" "docs/runbooks/consent-denials.md" "path" "runbooks/consent-denials" "title" "Consent denial spike" "linkTitle" "Consent denials" "weight" 50)
+  (dict "src" "docs/runbooks/client-registration-expired.md" "path" "runbooks/client-registration-expired" "title" "Client registration expired" "linkTitle" "Client registration expired" "weight" 60)
+-}}
+
+{{- range $pages -}}
+  {{- $res := resources.Get (printf "repo-docs/%s" .src) -}}
+  {{- if not $res -}}
+    {{- errorf "missing mounted repo doc: %s" .src -}}
+  {{- end -}}
+  {{- $raw := $res.Content -}}
+  {{- $body := replaceRE "^(?s)\\A# [^\\n]+\\r?\\n+" "" $raw -}}
+  {{- $params := dict
+    "editURL" (printf "%s%s" $editBase .src)
+    "repoSource" .src
+  -}}
+  {{- if isset . "toc" -}}
+    {{- $params = merge $params (dict "toc" .toc) -}}
+  {{- end -}}
+  {{- $.AddPage (dict
+    "kind" "page"
+    "path" .path
+    "title" .title
+    "linkTitle" .linkTitle
+    "weight" .weight
+    "params" $params
+    "content" (dict
+      "mediaType" "text/markdown"
+      "value" $body
+    )
+  ) -}}
+{{- end -}}

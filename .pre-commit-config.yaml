@@ -14,7 +14,10 @@ repos:
     hooks:
       - id: go-fmt
       - id: go-vet-mod
+        # Exclude Hugo's module-only site/go.mod (no Go packages) while keeping vendor/ excluded.
+        exclude: '(^|/)vendor/|^site/'
       - id: go-mod-tidy
+        exclude: '(^|/)vendor/|^site/'
 
   - repo: https://github.com/golangci/golangci-lint
     rev: v2.15.0

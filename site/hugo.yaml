@@ -1,0 +1,110 @@
+baseURL: https://babs.github.io/mcp-auth-proxy/
+locale: en-us
+title: mcp-auth-proxy
+enableRobotsTXT: true
+enableGitInfo: true
+disableKinds: [taxonomy, term]
+
+outputs:
+  home: [html, llms]
+  page: [html]
+  section: [html, rss]
+
+module:
+  imports:
+    - path: github.com/imfing/hextra
+  mounts:
+    - source: content
+      target: content
+    - source: assets
+      target: assets
+    - source: static
+      target: static
+    - source: layouts
+      target: layouts
+    - source: ../docs
+      target: assets/repo-docs/docs
+    - source: ../specs.md
+      target: assets/repo-docs/specs.md
+    - source: ../SECURITY.md
+      target: assets/repo-docs/SECURITY.md
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - identifier: docs
+      name: Docs
+      pageRef: /docs
+      weight: 1
+    - identifier: configuration
+      name: Configuration
+      pageRef: /docs/reference/configuration
+      weight: 2
+    - identifier: runbooks
+      name: Runbooks
+      pageRef: /docs/runbooks
+      weight: 3
+    - identifier: security
+      name: Security
+      pageRef: /docs/security/threat-model
+      weight: 4
+    - name: Search
+      weight: 5
+      params:
+        type: search
+    - name: GitHub
+      weight: 6
+      url: "https://github.com/babs/mcp-auth-proxy"
+      params:
+        icon: github
+
+params:
+  description: "OAuth 2.1 authorization server that fronts any OIDC IdP for private MCP servers. PKCE, consent page, and Redis replay protection on by default."
+
+  navbar:
+    displayTitle: true
+    displayLogo: true
+    width: wide
+    logo:
+      path: images/logo.svg
+      dark: images/logo-dark.svg
+      width: 28
+      height: 28
+
+  page:
+    width: wide
+
+  theme:
+    default: system
+    displayToggle: true
+
+  footer:
+    enable: true
+    displayCopyright: false
+    displayPoweredBy: false
+    width: wide
+
+  displayUpdatedDate: true
+  dateFormat: "2006-01-02"
+
+  search:
+    enable: true
+    type: flexsearch
+    flexsearch:
+      index: content
+      tokenize: forward
+
+  editURL:
+    enable: true
+    base: "https://github.com/babs/mcp-auth-proxy/edit/master/site/content"
+
+  highlight:
+    copy:
+      enable: true
+      display: always

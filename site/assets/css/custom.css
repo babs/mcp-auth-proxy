@@ -1,0 +1,138 @@
+thead th:empty {
+  display: none;
+}
+
+/* Reclaim the right TOC column when a dense-table page disables the TOC. */
+.hextra-toc:not(:has(*)) {
+  display: none;
+}
+
+.content table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  scrollbar-width: thin;
+}
+
+.content table th,
+.content table td {
+  vertical-align: top;
+  padding: 0.55rem 0.7rem;
+}
+
+.content table td code,
+.content table th code {
+  overflow-wrap: break-word;
+  font-size: 0.82em;
+}
+
+.content table td:first-child code {
+  white-space: nowrap;
+}
+
+.content table td:not(:first-child) code {
+  overflow-wrap: anywhere;
+}
+
+.hero-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.hero-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1.4rem;
+  border-radius: 9999px;
+  font-weight: 500;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.hero-secondary-btn:hover {
+  border-color: rgba(148, 163, 184, 0.7);
+  background-color: rgba(148, 163, 184, 0.08);
+}
+
+.hero-standards-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+
+.hero-rfc-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  opacity: 0.85;
+  text-decoration: none;
+  transition: border-color 150ms ease, opacity 150ms ease, background-color 150ms ease;
+}
+
+a.hero-rfc-pill:hover {
+  opacity: 1;
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+/* Override Hextra's absolute image positioning so SVG diagrams never clip on mobile or wrap over text. */
+.hero-visual-card {
+  display: flex !important;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.hero-visual-card > img {
+  position: static !important;
+  display: block;
+  width: calc(100% - 1.5rem) !important;
+  max-width: calc(100% - 1.5rem) !important;
+  height: auto;
+  margin: 0 auto 0.75rem;
+  border-radius: 0.75rem;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
+}
+
+.hero-quickstart {
+  width: 100%;
+  margin: 2.5rem 0;
+  padding: 1.5rem;
+  border-radius: 1.5rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.hero-quickstart h2 {
+  margin-top: 0;
+  margin-bottom: 0.35rem;
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.hero-quickstart-sub {
+  margin-top: 0;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+  opacity: 0.75;
+}
+
+.hero-quickstart p a {
+  color: #0284c7;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dark .hero-quickstart p a {
+  color: #38bdf8;
+}
