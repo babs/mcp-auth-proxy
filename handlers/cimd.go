@@ -244,16 +244,17 @@ type cimdDocument struct {
 
 // CIMDResolver fetches and validates Client ID Metadata Documents.
 type CIMDResolver struct {
-	client        *http.Client
-	logger        *zap.Logger
-	redirectExtra config.RedirectAllowlist
-	redirectAllow config.WebRedirectAllowlist
-	hosts         config.CIMDHostAllowlist
-	guard         func(netip.Addr) error
-	sem           chan struct{}
-	inFlightMu    sync.Mutex
-	inFlightHost  map[string]int
-	cache         *cimdCache
+	client          *http.Client
+	logger          *zap.Logger
+	redirectExtra   config.RedirectAllowlist
+	redirectAllow   config.WebRedirectAllowlist
+	hosts           config.CIMDHostAllowlist
+	maxRedirectURIs int
+	guard           func(netip.Addr) error
+	sem             chan struct{}
+	inFlightMu      sync.Mutex
+	inFlightHost    map[string]int
+	cache           *cimdCache
 }
 
 // CIMDResolverOptions are test-only knobs, scoped to one resolver like
@@ -285,14 +286,15 @@ func fqdnDialAddr(addr string) string {
 
 func NewCIMDResolver(logger *zap.Logger, extra config.RedirectAllowlist, allow config.WebRedirectAllowlist, hosts config.CIMDHostAllowlist, opts CIMDResolverOptions) *CIMDResolver {
 	r := &CIMDResolver{
-		logger:        logger,
-		redirectExtra: extra,
-		redirectAllow: allow,
-		hosts:         hosts,
-		guard:         cimdRejectSpecialPurpose,
-		sem:           make(chan struct{}, cimdMaxInFlight),
-		inFlightHost:  make(map[string]int),
-		cache:         newCIMDCache(opts.NowOverride),
+		logger:          logger,
+		redirectExtra:   extra,
+		redirectAllow:   allow,
+		hosts:           hosts,
+		maxRedirectURIs: config.DefaultMaxRedirectURIs,
+		guard:           cimdRejectSpecialPurpose,
+		sem:             make(chan struct{}, cimdMaxInFlight),
+		inFlightHost:    make(map[string]int),
+		cache:           newCIMDCache(opts.NowOverride),
 	}
 	if opts.DialGuardOverride != nil {
 		r.guard = opts.DialGuardOverride
@@ -343,6 +345,22 @@ func NewCIMDResolver(logger *zap.Logger, extra config.RedirectAllowlist, allow c
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errCIMDRedirect },
 	}
 	return r
+}
+
+// SetMaxRedirectURIs sets the per-document redirect_uris cap (MAX_REDIRECT_URIS);
+// n <= 0 restores config.DefaultMaxRedirectURIs. Call during startup only,
+// before Resolve runs.
+func (r *CIMDResolver) SetMaxRedirectURIs(n int) {
+	if n <= 0 {
+		r.maxRedirectURIs = config.DefaultMaxRedirectURIs
+		return
+	}
+	r.maxRedirectURIs = n
+}
+
+// MaxRedirectURIs returns the effective per-document redirect_uris cap.
+func (r *CIMDResolver) MaxRedirectURIs() int {
+	return r.maxRedirectURIs
 }
 
 // Resolve validates the client_id URL, fetches and validates the
@@ -398,7 +416,7 @@ func (r *CIMDResolver) resolve(ctx context.Context, clientID, audience string, h
 	if ce != nil {
 		return nil, false, ce
 	}
-	doc, ce := parseCIMDDocument(body, clientID, r.redirectExtra, r.redirectAllow)
+	doc, ce := parseCIMDDocument(body, clientID, r.redirectExtra, r.redirectAllow, r.maxRedirectURIs)
 	if ce != nil {
 		return nil, false, ce
 	}
@@ -483,8 +501,12 @@ func (r *CIMDResolver) fetch(ctx context.Context, u *url.URL) ([]byte, time.Dura
 }
 
 // parseCIMDDocument decodes and validates the document for clientID,
-// applying the same metadata rules as POST /register.
-func parseCIMDDocument(body []byte, clientID string, extra config.RedirectAllowlist, allow config.WebRedirectAllowlist) (*cimdDocument, *cimdError) {
+// applying the same metadata rules as POST /register. maxRedirectURIs <= 0
+// uses config.DefaultMaxRedirectURIs.
+func parseCIMDDocument(body []byte, clientID string, extra config.RedirectAllowlist, allow config.WebRedirectAllowlist, maxRedirectURIs int) (*cimdDocument, *cimdError) {
+	if maxRedirectURIs <= 0 {
+		maxRedirectURIs = config.DefaultMaxRedirectURIs
+	}
 	invalid := func(desc string, err error) (*cimdDocument, *cimdError) {
 		return nil, &cimdError{Result: cimdDocInvalid, Desc: desc, Err: err}
 	}

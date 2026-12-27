@@ -243,6 +243,11 @@ type Config struct {
 	// URIs accepted by ParseWebRedirectAllowlist (exact, or with one * in
 	// a non-loopback path).
 	RedirectURIsAllowlist WebRedirectAllowlist
+	// MaxRedirectURIs caps the number of redirect_uris accepted per client
+	// registration (POST /register) and per Client ID Metadata Document
+	// (handlers/cimd.go). Default DefaultMaxRedirectURIs (20), bounded to
+	// [1, MaxRedirectURIsCap] (100). env: MAX_REDIRECT_URIS.
+	MaxRedirectURIs int
 	// CIMDAllowedHosts, when set, limits the hosts an https URL client_id
 	// may name (Client ID Metadata Documents, draft -02 §8.9). Empty =
 	// every public host. env: CIMD_ALLOWED_HOSTS, comma-separated
@@ -434,6 +439,25 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("GROUPS_CLAIM_MAX_BYTES must be <= 40960; got %d (above that the sealed token no longer fits the 64 KB header block and every request fails with 431 before any middleware runs)", n)
 		}
 		c.GroupsClaimMaxBytes = n
+	}
+
+	// MAX_REDIRECT_URIS: per-client redirect_uris count cap shared by DCR
+	// (/register) and CIMD. Default 20, bounded to [1, MaxRedirectURIsCap].
+	// /register also enforces token.Manager.FitsOpenCap so a sealed
+	// client_id never exceeds open()'s 16 KiB cap.
+	c.MaxRedirectURIs = DefaultMaxRedirectURIs
+	if raw := os.Getenv("MAX_REDIRECT_URIS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("MAX_REDIRECT_URIS must be an integer: %w", err)
+		}
+		if n < 1 {
+			return nil, fmt.Errorf("MAX_REDIRECT_URIS must be >= 1; got %d", n)
+		}
+		if n > MaxRedirectURIsCap {
+			return nil, fmt.Errorf("MAX_REDIRECT_URIS must be <= %d; got %d", MaxRedirectURIsCap, n)
+		}
+		c.MaxRedirectURIs = n
 	}
 
 	// IDP_EXCHANGE_RATE_PER_SEC + IDP_EXCHANGE_BURST tune the
@@ -901,6 +925,15 @@ func (a RedirectAllowlist) Check(raw string) error {
 // REDIRECT_URIS_EXTRA or REDIRECT_URIS_ALLOWLIST, so a listed entry is
 // always registrable.
 const MaxRedirectURILength = 512
+
+// DefaultMaxRedirectURIs is the default per-client redirect_uris count
+// cap shared by POST /register and Client ID Metadata Documents.
+const DefaultMaxRedirectURIs = 20
+
+// MaxRedirectURIsCap is the upper bound for MAX_REDIRECT_URIS. Bounds
+// unauthenticated /register validation and log array size; /register
+// independently enforces token.Manager.FitsOpenCap (16 KiB).
+const MaxRedirectURIsCap = 100
 
 var (
 	uriSchemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)

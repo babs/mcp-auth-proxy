@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -374,8 +375,19 @@ func TestCIMDResolve(t *testing.T) {
 			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":[]}`
 		}, want: cimdDocInvalid},
 		{name: "missing redirect_uris", body: func(id string) string { return `{"client_id":` + jsonStr(id) + `}` }, want: cimdDocInvalid},
-		{name: "six redirect_uris", body: func(id string) string {
-			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":["https://a.example/1","https://a.example/2","https://a.example/3","https://a.example/4","https://a.example/5","https://a.example/6"]}`
+		{name: "twenty redirect_uris accepted", body: func(id string) string {
+			uris := make([]string, config.DefaultMaxRedirectURIs)
+			for i := range uris {
+				uris[i] = fmt.Sprintf(`"https://a.example/%d"`, i+1)
+			}
+			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":[` + strings.Join(uris, ",") + `]}`
+		}, want: cimdOK},
+		{name: "twenty-one redirect_uris rejected", body: func(id string) string {
+			uris := make([]string, config.DefaultMaxRedirectURIs+1)
+			for i := range uris {
+				uris[i] = fmt.Sprintf(`"https://a.example/%d"`, i+1)
+			}
+			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":[` + strings.Join(uris, ",") + `]}`
 		}, want: cimdDocInvalid},
 		{name: "redirect_uri http non-loopback", body: func(id string) string {
 			return `{"client_id":` + jsonStr(id) + `,"redirect_uris":["http://app.example/cb"]}`
@@ -615,9 +627,53 @@ func TestCIMDResolve_LogCauseClamped(t *testing.T) {
 // TestCIMDResolve_PrivateKeyJWTDescription pins the error_description
 // clients are told to act on.
 func TestCIMDResolve_PrivateKeyJWTDescription(t *testing.T) {
-	_, ce := parseCIMDDocument([]byte(`{"client_id":"https://h/c","redirect_uris":["https://app.example/cb"],"token_endpoint_auth_method":"private_key_jwt"}`), "https://h/c", config.RedirectAllowlist{}, config.WebRedirectAllowlist{})
+	_, ce := parseCIMDDocument([]byte(`{"client_id":"https://h/c","redirect_uris":["https://app.example/cb"],"token_endpoint_auth_method":"private_key_jwt"}`), "https://h/c", config.RedirectAllowlist{}, config.WebRedirectAllowlist{}, 0)
 	if ce == nil || ce.Result != cimdAuthMethodUnsupported || ce.Desc != "private_key_jwt not supported, use none" {
 		t.Fatalf("got %#v", ce)
+	}
+}
+
+// TestCIMDResolve_MaxRedirectURIs verifies that SetMaxRedirectURIs propagates
+// the configured cap to document validation and restores the default on <= 0.
+func TestCIMDResolve_MaxRedirectURIs(t *testing.T) {
+	makeDoc := func(id string, n int) string {
+		uris := make([]string, n)
+		for i := range uris {
+			uris[i] = fmt.Sprintf(`"https://a.example/%d"`, i+1)
+		}
+		return `{"client_id":` + jsonStr(id) + `,"redirect_uris":[` + strings.Join(uris, ",") + `]}`
+	}
+	var count int
+	var clientID string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(makeDoc(clientID, count)))
+	}))
+	defer srv.Close()
+	clientID = cimdURL(t, srv, "/client.json")
+
+	r := newTestCIMDResolver(t, srv, "")
+	r.SetMaxRedirectURIs(3)
+	if r.MaxRedirectURIs() != 3 {
+		t.Fatalf("MaxRedirectURIs() = %d, want 3", r.MaxRedirectURIs())
+	}
+
+	count = 3
+	if _, ce := r.Resolve(context.Background(), clientID, "https://proxy.example"); ce != nil {
+		t.Fatalf("3 URIs under cap 3: unexpected error %v", ce)
+	}
+	count = 4
+	if _, ce := r.Resolve(context.Background(), clientID, "https://proxy.example"); ce == nil || ce.Result != cimdDocInvalid {
+		t.Fatalf("4 URIs under cap 3: got %v, want cimdDocInvalid", ce)
+	}
+
+	r.SetMaxRedirectURIs(0)
+	if r.MaxRedirectURIs() != config.DefaultMaxRedirectURIs {
+		t.Fatalf("MaxRedirectURIs() after 0 = %d, want %d", r.MaxRedirectURIs(), config.DefaultMaxRedirectURIs)
+	}
+	if _, ce := r.Resolve(context.Background(), clientID, "https://proxy.example"); ce != nil {
+		t.Fatalf("4 URIs after restoring default cap: unexpected error %v", ce)
 	}
 }
 
