@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" fill="none">
+  <rect width="640" height="340" rx="16" fill="#0f172a"/>
+  <rect x="0.5" y="0.5" width="639" height="339" rx="15.5" stroke="#334155"/>
+
+  <circle cx="22" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="38" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="54" cy="20" r="4.5" fill="#475569"/>
+  <text x="74" y="24" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">aead-sealed-state.spec</text>
+
+  <!-- Sealed blobs table -->
+  <rect x="28" y="50" width="584" height="164" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="46" y="76" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">AES-256-GCM sealed payloads (audience-bound to PROXY_BASE_URL)</text>
+
+  <line x1="46" y1="88" x2="594" y2="88" stroke="#334155"/>
+  <text x="46" y="110" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">client_id</text>
+  <text x="200" y="110" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">DCR registration</text>
+  <text x="490" y="110" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">TTL 7d</text>
+
+  <text x="46" y="136" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">auth_code</text>
+  <text x="200" y="136" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">PKCE + single-use JTI</text>
+  <text x="490" y="136" fill="#fbbf24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">TTL 60s</text>
+
+  <text x="46" y="162" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">access_token</text>
+  <text x="200" y="162" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Opaque Bearer + resource</text>
+  <text x="490" y="162" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">TTL 1h</text>
+
+  <text x="46" y="188" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">refresh_token</text>
+  <text x="200" y="188" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Rotating lineage + reuse revoke</text>
+  <text x="480" y="188" fill="#a78bfa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">7d (1h..90d)</text>
+
+  <!-- Redis replay bar -->
+  <rect x="28" y="232" width="584" height="80" rx="12" fill="#172554" stroke="#6366f1" stroke-width="1.5"/>
+  <text x="46" y="260" fill="#e0e7ff" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">Redis replay guard (cross-replica atomic SET NX)</text>
+  <rect x="46" y="274" width="122" height="24" rx="6" fill="#312e81"/>
+  <text x="58" y="290" fill="#c7d2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">authz code</text>
+  <rect x="180" y="274" width="138" height="24" rx="6" fill="#312e81"/>
+  <text x="192" y="290" fill="#c7d2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">refresh family</text>
+  <rect x="330" y="274" width="122" height="24" rx="6" fill="#312e81"/>
+  <text x="342" y="290" fill="#c7d2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">consent JTI</text>
+  <rect x="464" y="274" width="130" height="24" rx="6" fill="#312e81"/>
+  <text x="474" y="290" fill="#c7d2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">callback state</text>
+</svg>

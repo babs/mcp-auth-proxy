@@ -1,0 +1,15 @@
+{
+  "name": "mcp-auth-proxy",
+  "short_name": "mcp-auth-proxy",
+  "start_url": "./",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "theme_color": "#0f172a",
+  "background_color": "#0f172a",
+  "display": "standalone"
+}

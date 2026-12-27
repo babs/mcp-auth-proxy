@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" fill="none">
+  <rect width="640" height="340" rx="16" fill="#0f172a"/>
+  <rect x="0.5" y="0.5" width="639" height="339" rx="15.5" stroke="#334155"/>
+
+  <circle cx="22" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="38" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="54" cy="20" r="4.5" fill="#475569"/>
+  <text x="74" y="24" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">production-posture.spec</text>
+
+  <!-- Enforced startup gates -->
+  <rect x="28" y="42" width="584" height="186" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="46" y="66" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">Enforced by PROD_MODE=true (fail fast at startup)</text>
+  <line x1="46" y1="76" x2="594" y2="76" stroke="#334155"/>
+
+  <text x="46" y="98" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">PKCE_REQUIRED=true</text>
+  <text x="316" y="98" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">S256 PKCE enforced</text>
+
+  <text x="46" y="120" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">REDIS_REQUIRED + REDIS_URL</text>
+  <text x="316" y="120" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">cross-replica replay store</text>
+
+  <text x="46" y="142" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">RATE_LIMIT_ENABLED=true</text>
+  <text x="316" y="142" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">pre-auth per-IP buckets</text>
+
+  <text x="46" y="164" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">COMPAT_ALLOW_STATELESS=false</text>
+  <text x="316" y="164" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">client state required</text>
+
+  <text x="46" y="186" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OIDC_ALLOW_INSECURE_HTTP=false</text>
+  <text x="316" y="186" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">no remote cleartext IdP</text>
+
+  <text x="46" y="208" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">TOKEN_SIGNING_SECRET check</text>
+  <text x="316" y="208" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">patterned keys rejected</text>
+
+  <!-- Observability & supply chain -->
+  <rect x="28" y="242" width="584" height="74" rx="12" fill="#172554" stroke="#34d399" stroke-width="1.5"/>
+  <text x="46" y="268" fill="#d1fae5" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">Observability and signed releases</text>
+  <rect x="46" y="280" width="110" height="24" rx="6" fill="#065f46"/>
+  <text x="64" y="296" fill="#a7f3d0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">/healthz</text>
+  <rect x="168" y="280" width="110" height="24" rx="6" fill="#065f46"/>
+  <text x="188" y="296" fill="#a7f3d0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">/readyz</text>
+  <rect x="290" y="280" width="116" height="24" rx="6" fill="#065f46"/>
+  <text x="314" y="296" fill="#a7f3d0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">/metrics</text>
+  <rect x="418" y="280" width="176" height="24" rx="6" fill="#1e3a8a"/>
+  <text x="430" y="296" fill="#bfdbfe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Cosign · SLSA · SBOM</text>
+</svg>

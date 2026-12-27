@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 340" fill="none">
+  <rect width="640" height="340" rx="16" fill="#0f172a"/>
+  <rect x="0.5" y="0.5" width="639" height="339" rx="15.5" stroke="#334155"/>
+
+  <circle cx="22" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="38" cy="20" r="4.5" fill="#475569"/>
+  <circle cx="54" cy="20" r="4.5" fill="#475569"/>
+  <text x="74" y="24" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">oauth-2.1-bridge.flow</text>
+
+  <!-- Client -->
+  <rect x="28" y="64" width="152" height="108" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="44" y="92" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="600">MCP Client</text>
+  <text x="44" y="114" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Claude / claude.ai</text>
+  <text x="44" y="132" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Claude Code</text>
+  <text x="44" y="150" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">S256 PKCE clients</text>
+
+  <!-- Proxy -->
+  <rect x="236" y="54" width="176" height="128" rx="12" fill="#172554" stroke="#60a5fa" stroke-width="2"/>
+  <text x="252" y="82" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700">mcp-auth-proxy</text>
+  <text x="252" y="102" fill="#93c5fd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OAuth 2.1 AS + PKCE</text>
+  <rect x="252" y="116" width="66" height="22" rx="6" fill="#1e3a8a"/>
+  <text x="261" y="131" fill="#bfdbfe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">RFC 8414</text>
+  <rect x="324" y="116" width="72" height="22" rx="6" fill="#1e3a8a"/>
+  <text x="334" y="131" fill="#bfdbfe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">RFC 9728</text>
+  <rect x="252" y="146" width="66" height="22" rx="6" fill="#1e3a8a"/>
+  <text x="261" y="161" fill="#bfdbfe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">RFC 7591</text>
+  <rect x="324" y="146" width="72" height="22" rx="6" fill="#1e3a8a"/>
+  <text x="339" y="161" fill="#bfdbfe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">CIMD</text>
+
+  <!-- Upstream -->
+  <rect x="468" y="64" width="144" height="108" rx="12" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="484" y="92" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="600">Private MCP</text>
+  <text x="484" y="114" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Unmodified</text>
+  <text x="484" y="132" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Zero auth code</text>
+  <text x="484" y="150" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">SSE + Streamable</text>
+
+  <!-- OIDC IdP -->
+  <rect x="218" y="232" width="212" height="78" rx="12" fill="#1e293b" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="236" y="260" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="600">Any OIDC IdP</text>
+  <text x="236" y="282" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Keycloak · Entra ID</text>
+  <text x="236" y="298" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">OIDC discovery</text>
+
+  <!-- Arrows -->
+  <path d="M182 118h48" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+  <path d="M224 112l8 6-8 6" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M414 118h48" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+  <path d="M456 112l8 6-8 6" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M324 184v42" stroke="#a78bfa" stroke-width="2" stroke-linecap="round"/>
+  <path d="M318 220l6 8 6-8" stroke="#a78bfa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
