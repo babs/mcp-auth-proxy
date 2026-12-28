@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -347,5 +348,30 @@ func TestRedisStore_ClaimOrCheckFamily_ClockSkewBeyondGraceRevokes(t *testing.T)
 	}
 	if !mr.Exists("fam:skew") {
 		t.Error("skew beyond grace must revoke the family")
+	}
+}
+
+func TestNewRedisStore_ParseErrorRedactsCredentials(t *testing.T) {
+	const secret = "s3cr3t-redis-pass-never-log"
+	cases := []struct {
+		name   string
+		rawURL string
+	}{
+		{"invalid_port", "rediss://mcpauth:" + secret + "@redis.internal:notaport/0"},
+		{"unencoded_slash", "redis://mcpauth:" + secret + "/tail@redis.internal:6379/0"},
+		{"unencoded_hash", "redis://mcpauth:" + secret + "#frag@redis.internal:6379/0"},
+		{"unencoded_question", "redis://mcpauth:" + secret + "?q=1@redis.internal:6379/0"},
+		{"invalid_escape", "redis://mcpauth:" + secret + "%zz@redis.internal:6379/0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewRedisStore(tc.rawURL, "p:")
+			if err == nil {
+				t.Fatal("expected parse error for malformed REDIS_URL")
+			}
+			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "mcpauth") {
+				t.Errorf("NewRedisStore parse error leaked credentials: %q", err.Error())
+			}
+		})
 	}
 }

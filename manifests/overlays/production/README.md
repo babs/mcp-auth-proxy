@@ -44,8 +44,9 @@ What to validate before rollout:
   `/authorize` through a real browser context, so they render the
   consent page just fine. Validate any non-browser / headless test
   rig you maintain — they will hit a 200 HTML body where they used
-  to see a 302 and need to drive the form, the same way
-  `keycloak_e2e_test.go::approveConsent` does.
+  to see a 302 and need to drive the form (including `confirm=yes`
+  on approval), the same way `keycloak_e2e_test.go::approveConsent`
+  does.
 - **CSP is widened for the proxy-rendered pages only.** The shared
   security-headers middleware emits `default-src 'none'`; each
   proxy-rendered page (consent, navigation interstitial, error
@@ -79,6 +80,7 @@ the Deployment. It must provide:
 
 - `TOKEN_SIGNING_SECRET`
 - `OIDC_CLIENT_SECRET`
+- optional `REDIS_URL` (required when Redis uses authentication; remove `REDIS_URL` from the ConfigMap when providing it here so `configMapRef` does not override the Secret)
 - optional `UPSTREAM_AUTHORIZATION_HEADER`
 
 Render and inspect:

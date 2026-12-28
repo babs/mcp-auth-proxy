@@ -108,7 +108,7 @@ func startFlow(t *testing.T, browser *http.Client, proxyURL, redirectURI string,
 	}
 	target, page := do(http.MethodGet, proxyURL+"/authorize?"+params.Encode(), "", "")
 	if renderConsent {
-		form := url.Values{"consent_token": {extractE2EConsentToken(t, page)}, "action": {"approve"}}
+		form := url.Values{"consent_token": {extractE2EConsentToken(t, page)}, "action": {"approve"}, "confirm": {"yes"}}
 		_, interstitial := do(http.MethodPost, proxyURL+"/consent", "application/x-www-form-urlencoded", form.Encode())
 		target = extractE2EMetaRefresh(t, interstitial)
 	}

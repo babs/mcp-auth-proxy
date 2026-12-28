@@ -57,13 +57,29 @@ check "PKCE_REQUIRED=true"           "$cm.PKCE_REQUIRED"           'true'
 check "RATE_LIMIT_ENABLED=true"      "$cm.RATE_LIMIT_ENABLED"      'true'
 check "COMPAT_ALLOW_STATELESS=false" "$cm.COMPAT_ALLOW_STATELESS"  'false'
 
-redis_url=
-redis_url="$(yq eval-all "$cm.REDIS_URL" "$rendered")"
-if [[ -z "$redis_url" || "$redis_url" == "null" ]]; then
-  echo "FAIL: REDIS_URL — unset"
-  fail=1
+has_redis_key="$(yq eval-all "$cm | has(\"REDIS_URL\")" "$rendered" | awk 'NF { print; exit }')"
+if [[ "$has_redis_key" == "true" ]]; then
+  redis_url="$(yq eval-all "$cm.REDIS_URL" "$rendered")"
+  if [[ -z "$redis_url" || "$redis_url" == "null" ]]; then
+    # configMapRef follows secretRef in envFrom, so an empty ConfigMap key overrides the Secret.
+    echo "FAIL: REDIS_URL in ConfigMap is empty — remove the key to defer to Secret, or set a URL"
+    fail=1
+  elif [[ "$redis_url" == *@* ]]; then
+    # Credentials in ConfigMap end up in etcd plaintext and override the Secret.
+    echo "FAIL: REDIS_URL in ConfigMap contains credentials — move it to the Secret"
+    fail=1
+  else
+    echo "ok:   REDIS_URL set in ConfigMap"
+  fi
 else
-  echo "ok:   REDIS_URL set ($redis_url)"
+  # Allow REDIS_URL to come from the external Secret (docs/redis-production.md).
+  has_secret_ref="$(yq eval-all 'select(.kind == "Deployment" and .metadata.name == "mcp-auth-proxy") | .spec.template.spec.containers[] | select(.name == "mcp-auth-proxy") | .envFrom[]?.secretRef.name | select(. != null and . != "")' "$rendered" | awk 'NF { print; exit }')"
+  if [[ -n "$has_secret_ref" ]]; then
+    echo "ok:   REDIS_URL deferred to Secret ($has_secret_ref)"
+  else
+    echo "FAIL: REDIS_URL — unset in ConfigMap and no Secret mounted"
+    fail=1
+  fi
 fi
 
 # TRUSTED_PROXY_CIDRS is the load-bearing input for XFF spoof

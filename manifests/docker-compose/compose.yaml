@@ -40,7 +40,7 @@ services:
       KC_HOSTNAME_STRICT_HTTPS: "false"
       KC_HEALTH_ENABLED: "true"
     ports:
-      - "8180:8080"
+      - "127.0.0.1:8180:8080"
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro
     healthcheck:
@@ -60,7 +60,7 @@ services:
     # Disable persistence for the demo — purely ephemeral.
     command: redis-server --save "" --appendonly no
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -76,7 +76,7 @@ services:
     build:
       context: ./mcp-server
     ports:
-      - "3000:8000"
+      - "127.0.0.1:3000:8000"
     healthcheck:
       # TCP port check — avoids curl/wget dependency in the Python slim image.
       test: ["CMD", "python", "-c",
@@ -95,8 +95,8 @@ services:
       dockerfile: Dockerfile
     env_file: .env
     ports:
-      - "8080:8080"   # MCP + OAuth endpoints
-      - "9090:9090"   # Prometheus metrics
+      - "127.0.0.1:8080:8080"   # MCP + OAuth endpoints
+      - "127.0.0.1:9090:9090"   # Prometheus metrics
     depends_on:
       keycloak:
         condition: service_healthy
@@ -144,7 +144,7 @@ services:
       REDIS_KEY_PREFIX: "mcp-auth-proxy-forwarding:"
       METRICS_ADDR: 127.0.0.1:9090
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     depends_on:
       keycloak:
         condition: service_healthy

@@ -96,7 +96,9 @@ func Readyz(replayStore replay.Store, logger *zap.Logger, shuttingDown *atomic.B
 			}
 			mu.Unlock()
 
-			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+			// Decouple the shared singleflight probe from the first caller's
+			// disconnect so an aborted request cannot cache a false 503.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), probeTimeout)
 			defer cancel()
 			_, err := replayStore.Exists(ctx, "__readyz_probe__")
 

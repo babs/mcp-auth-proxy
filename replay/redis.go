@@ -33,10 +33,12 @@ type RedisStore struct {
 // latency. Operator overrides via REDIS_URL query params (go-redis
 // ParseURL honors `?pool_size=...&read_timeout=...`) take precedence
 // when set — the defaults below only fill in what the URL didn't.
-func NewRedisStore(url, keyPrefix string) (*RedisStore, error) {
-	opt, err := redis.ParseURL(url)
+func NewRedisStore(rawURL, keyPrefix string) (*RedisStore, error) {
+	opt, err := redis.ParseURL(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse REDIS_URL: %w", err)
+		// Never return err or unwrap *url.Error: stdlib parse errors quote
+		// offending URL segments that can include an unencoded password.
+		return nil, errors.New("parse REDIS_URL: malformed URL (percent-encode special characters in credentials)")
 	}
 	if opt.PoolSize == 0 {
 		opt.PoolSize = 20

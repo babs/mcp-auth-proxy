@@ -188,9 +188,10 @@ func TestIssueWithIdPToken_GroupsBudgetShrinks(t *testing.T) {
 // A token the proxy would refuse on every request must not be minted.
 func TestIssueWithIdPToken_RefusesTokenOverAccessCap(t *testing.T) {
 	m := mustNewManager(t, make([]byte, 32))
+	m.SetMaxSealedLen(PurposeAccess, maxSealedLen)
 	idp := IdPToken{AccessToken: fakeIdPAccessToken(20 << 10), ExpiresAt: time.Now().Add(time.Hour)}
 	if _, _, err := m.IssueWithIdPToken("https://proxy.example", "sub", "", "cid", nil, time.Hour, "", idp); !errors.Is(err, ErrSealedTooLarge) {
-		t.Fatalf("default access cap: err = %v, want ErrSealedTooLarge", err)
+		t.Fatalf("tight access cap: err = %v, want ErrSealedTooLarge", err)
 	}
 
 	m.SetMaxSealedLen(PurposeAccess, ForwardingMaxSealedLen)

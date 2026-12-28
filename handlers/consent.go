@@ -212,6 +212,10 @@ type consentPageData struct {
 	// ReplayNotice is set when this render replaces a rejected
 	// replayed submit — the user sees why they are being asked again.
 	ReplayNotice bool
+	// ConfirmNotice is set when POST /consent received action=approve
+	// without the confirmation checkbox (e.g. a double-clickjacking click
+	// or a browser that ignored HTML5 required validation).
+	ConfirmNotice bool
 }
 
 // consentTmpl is the proxy-rendered consent page. Plain HTML, no
@@ -236,6 +240,9 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
   {{if .ReplayNotice}}
   <p class="notice">Your previous response was already processed. If you
   want to authorize this client again, please confirm below.</p>
+  {{end}}
+  {{if .ConfirmNotice}}
+  <p class="notice">Please tick the confirmation box before approving.</p>
   {{end}}
   {{if .HasClientName}}
   <p><strong><bdi>{{.ClientName}}</bdi></strong>{{if .HasClientHost}} (<code>{{.ClientHost}}</code>){{end}} is requesting access to {{if .ResourceName}}<strong>{{.ResourceName}}</strong>{{else}}this MCP service{{end}}.</p>
@@ -265,12 +272,17 @@ var consentTmpl = template.Must(template.New("consent").Parse(`<!doctype html>
 
   <form method="POST" action="{{.ApproveURL}}">
     <input type="hidden" name="consent_token" value="{{.ConsentToken}}">
+    <label class="confirm">
+      <input type="checkbox" name="confirm" value="yes" required>
+      <span>I initiated this sign-in request</span>
+    </label>
     {{/* Deny button first by deliberate choice: pressing Enter inside
          the form submits via the first button, so an accidental Enter
-         denies rather than grants. Don't reorder for visual prominence
-         without thinking through the safe-default consequence. */}}
+         denies rather than grants. formnovalidate lets Deny succeed
+         without ticking the confirmation box. Don't reorder for visual
+         prominence without thinking through the safe-default consequence. */}}
     <div class="actions">
-      <button class="deny"    type="submit" name="action" value="deny">Deny</button>
+      <button class="deny"    type="submit" name="action" value="deny" formnovalidate>Deny</button>
       <button class="approve" type="submit" name="action" value="approve">Approve &amp; sign in</button>
     </div>
   </form>
@@ -406,6 +418,10 @@ func consentNavError(w http.ResponseWriter, r *http.Request, logger *zap.Logger,
 // banner — set only by the POST /consent replay re-render; the
 // GET /authorize first render passes false.
 func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, logger *zap.Logger, baseURL, resourceName string, consent sealedConsent, replayNotice bool) {
+	renderConsentWithNotice(w, r, tm, logger, baseURL, resourceName, consent, replayNotice, false)
+}
+
+func renderConsentWithNotice(w http.ResponseWriter, r *http.Request, tm *token.Manager, logger *zap.Logger, baseURL, resourceName string, consent sealedConsent, replayNotice, confirmNotice bool) {
 	cookieName, secure := consentCookieConfig(baseURL)
 	nonce, err := resolveConsentNonce(r, cookieName)
 	if err != nil {
@@ -435,6 +451,7 @@ func renderConsent(w http.ResponseWriter, r *http.Request, tm *token.Manager, lo
 		ConsentToken:     consentToken,
 		ApproveURL:       baseURL + "/consent",
 		ReplayNotice:     replayNotice,
+		ConfirmNotice:    confirmNotice,
 	}
 
 	// Bind the rendered page to this browser before headers are flushed.
@@ -628,7 +645,7 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "malformed form body", codeConsentFormMalformed)
 			return
 		}
-		if rejectRepeatedParams(w, r, r.Form, "consent_token", "action") {
+		if rejectRepeatedParams(w, r, r.Form, "consent_token", "action", "confirm") {
 			return
 		}
 
@@ -732,6 +749,18 @@ func Consent(tm *token.Manager, logger *zap.Logger, baseURL string, oauth2Cfg *o
 		}
 		if action != "approve" {
 			writeOAuthError(w, r, http.StatusBadRequest, "invalid_request", "action must be approve or deny", codeConsentActionInvalid)
+			return
+		}
+		// Require the confirmation checkbox on approve so a single misplaced
+		// click (double-clickjacking) cannot submit an approval to the IdP.
+		// Re-render with a fresh JTI (keeping the original ExpiresAt) instead
+		// of a dead-end 400 so a real user can still tick the box and continue.
+		if r.FormValue("confirm") != "yes" {
+			logger.Warn("consent_unconfirmed",
+				zap.String("client_id", consent.ClientID),
+			)
+			consent.JTI = uuid.New().String()
+			renderConsentWithNotice(w, r, tm, logger, baseURL, cfg.ResourceName, consent, false, true)
 			return
 		}
 

@@ -35,25 +35,40 @@ const (
 
 var headerSepReplacer = strings.NewReplacer("_", "-", ".", "-")
 
-// sanitizeRequestHeaders strips inbound headers that must not reach the
-// upstream: forwarding/IP headers that could spoof client identity at the
-// upstream ACL layer, the MCP client's bearer credential, and any X-User-*
-// headers the caller may have injected to impersonate a different user.
-// Authorization is always stripped here so the redirect-follow hop and the
-// first-hop Rewrite share a single source of truth — the operator-supplied
-// upstream credential is re-applied on every hop AFTER this runs. Must be
-// called before injectIdentityHeaders so the proxy-owned values are never
-// accidentally deleted. Also called on every redirect hop to prevent
-// smuggling across path transitions (H2, H9).
+// isStrippedRequestHeader reports whether header or trailer name k must be
+// dropped before reaching the upstream.
+func isStrippedRequestHeader(k string) bool {
+	// Some CGI/WSGI upstreams fold "-" and "_" (and PHP's built-in
+	// server also folds ".") into one variable, so X_User_Sub or
+	// X.User.Sub can reach the application as X-User-Sub.
+	name := http.CanonicalHeaderKey(headerSepReplacer.Replace(k))
+	// The whole X-User-* family, including names the proxy never sets.
+	_, reserved := strippedRequestHeaders[name]
+	return reserved || strings.HasPrefix(name, "X-User-")
+}
+
+// sanitizeRequestHeaders strips inbound headers and chunked trailers that must
+// not reach the upstream: forwarding/IP headers that could spoof client
+// identity at the upstream ACL layer, the MCP client's bearer credential,
+// Upgrade headers, and any X-User-* names the caller may have injected to
+// impersonate a different user. Authorization is always stripped here so the
+// redirect-follow hop and the first-hop Rewrite share a single source of truth
+// — the operator-supplied upstream credential is re-applied on every hop AFTER
+// this runs. Must be called before injectIdentityHeaders so the proxy-owned
+// values are never accidentally deleted. Also called on every redirect hop to
+// prevent smuggling across path transitions (H2, H9).
 func sanitizeRequestHeaders(req *http.Request) {
 	for k := range req.Header {
-		// Some CGI/WSGI upstreams fold "-" and "_" (and PHP's built-in
-		// server also folds ".") into one variable, so X_User_Sub or
-		// X.User.Sub can reach the application as X-User-Sub.
-		name := http.CanonicalHeaderKey(headerSepReplacer.Replace(k))
-		// The whole X-User-* family, including names the proxy never sets.
-		if _, reserved := strippedRequestHeaders[name]; reserved || strings.HasPrefix(name, "X-User-") {
+		if isStrippedRequestHeader(k) {
 			delete(req.Header, k)
+		}
+	}
+	// Scrub reserved names from chunked trailers too: RPCPeek reads small
+	// JSON-RPC bodies to EOF before ReverseProxy clones the request, so
+	// client trailers would otherwise reach the upstream in req.Trailer.
+	for k := range req.Trailer {
+		if isStrippedRequestHeader(k) {
+			delete(req.Trailer, k)
 		}
 	}
 }
@@ -63,6 +78,7 @@ var strippedRequestHeaders = map[string]struct{}{
 	"Authorization":       {},
 	"Cookie":              {},
 	"Proxy-Authorization": {},
+	"Upgrade":             {},
 	"X-Forwarded-For":     {},
 	"X-Forwarded-Host":    {},
 	"X-Forwarded-Proto":   {},

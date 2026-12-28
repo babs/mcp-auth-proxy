@@ -57,18 +57,24 @@ func TestForwardingWiring(t *testing.T) {
 		t.Errorf("proxy config = %+v", pc)
 	}
 
-	big := strings.Repeat("a", 20<<10) // over the 16 KB default cap
-	if tm.FitsOpenCap(big, token.PurposeAccess) {
-		t.Fatal("default cap already admits 20 KB; the probe proves nothing")
+	big := strings.Repeat("a", 20<<10) // over the 16 KB base cap
+	if tm.FitsOpenCap(big, token.PurposeCode) || tm.FitsOpenCap(big, token.PurposeRefresh) {
+		t.Fatal("default code/refresh cap already admits 20 KB; the probe proves nothing")
 	}
-	refresher := enableForwarding(cfg, tm, oauth2Cfg)
-	if refresher == nil {
-		t.Fatal("enableForwarding returned no refresher with the mode on")
-	}
+	configureTokenCaps(tm)
 	for _, purpose := range []string{token.PurposeCode, token.PurposeAccess, token.PurposeRefresh} {
 		if !tm.FitsOpenCap(big, purpose) {
 			t.Errorf("open() cap not raised for %q", purpose)
 		}
+	}
+	for _, purpose := range []string{token.PurposeClient, token.PurposeSession, token.PurposeConsent} {
+		if tm.FitsOpenCap(big, purpose) {
+			t.Errorf("open() cap unexpectedly raised for %q", purpose)
+		}
+	}
+	refresher := enableForwarding(cfg, oauth2Cfg)
+	if refresher == nil {
+		t.Fatal("enableForwarding returned no refresher with the mode on")
 	}
 
 	limiter := rate.NewLimiter(1, 1)
@@ -127,9 +133,8 @@ func TestForwardingWiring(t *testing.T) {
 
 	off := *cfg
 	off.UpstreamForwardIdPToken = false
-	offTM, _ := token.NewManager([]byte("wiring-test-secret-that-is-at-least-32-bytes"))
-	if enableForwarding(&off, offTM, oauth2Cfg) != nil || offTM.FitsOpenCap(big, token.PurposeAccess) {
-		t.Error("mode off still built a refresher or raised the cap")
+	if enableForwarding(&off, oauth2Cfg) != nil {
+		t.Error("mode off still built a refresher")
 	}
 }
 

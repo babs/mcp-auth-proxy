@@ -427,7 +427,7 @@ func handleAuthorizationCode(w http.ResponseWriter, r *http.Request, tm *token.M
 		ExpiresAt:       now.Add(cfg.RefreshTokenTTL),
 		IdPRefreshToken: idpRefreshToken,
 	}
-	refreshToken, err := sealRefreshToken(tm, cfg.ForwardIdPToken, refresh)
+	refreshToken, err := sealRefreshToken(tm, refresh)
 	if err != nil {
 		logger.Error("refresh_token_seal_failed", zap.Error(err))
 		writeRefreshSealFailure(w, r, cfg.ForwardIdPToken)
@@ -690,7 +690,7 @@ func handleRefreshToken(w http.ResponseWriter, r *http.Request, tm *token.Manage
 		ExpiresAt:        now.Add(cfg.RefreshTokenTTL),
 		IdPRefreshToken:  idpRefreshToken,
 	}
-	newRefreshToken, err := sealRefreshToken(tm, cfg.ForwardIdPToken, newRefresh)
+	newRefreshToken, err := sealRefreshToken(tm, newRefresh)
 	if err != nil {
 		logger.Error("refresh_token_reseal_failed", zap.Error(err))
 		writeRefreshSealFailure(w, r, cfg.ForwardIdPToken)
@@ -781,11 +781,11 @@ func writeIssueFailure(w http.ResponseWriter, r *http.Request, forward bool) {
 	writeOAuthError(w, r, http.StatusInternalServerError, "server_error", "failed to issue token", codeTokenIssueFailed)
 }
 
-// sealRefreshToken seals a refresh token. In forwarding mode it refuses one
-// that would not pass its own open() cap: it could never be redeemed.
-func sealRefreshToken(tm *token.Manager, forward bool, sr sealedRefresh) (string, error) {
+// sealRefreshToken seals a refresh token and refuses one that would not
+// pass its own open() cap: it could never be redeemed.
+func sealRefreshToken(tm *token.Manager, sr sealedRefresh) (string, error) {
 	sealed, err := tm.SealJSON(sr, token.PurposeRefresh)
-	if err == nil && forward && !tm.FitsOpenCap(sealed, token.PurposeRefresh) {
+	if err == nil && !tm.FitsOpenCap(sealed, token.PurposeRefresh) {
 		err = token.ErrSealedTooLarge
 	}
 	return sealed, err

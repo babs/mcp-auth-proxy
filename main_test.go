@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -24,6 +26,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/babs/mcp-auth-proxy/config"
 	"github.com/babs/mcp-auth-proxy/handlers"
 	"github.com/babs/mcp-auth-proxy/metrics"
 	"github.com/babs/mcp-auth-proxy/middleware"
@@ -1458,5 +1461,41 @@ func TestDocs_EveryEnvVarIsDocumented(t *testing.T) {
 		if !documented[name] {
 			t.Errorf("%s is read by config.go but has no row in docs/configuration.md — an operator has no way to learn it exists", name)
 		}
+	}
+}
+
+func TestZapMiddleware_LogsAndCountsOnErrAbortHandler(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	obs := buildRPCMetrics(&config.Config{ToolMetricsEnabled: true, ToolMetricsMaxCardinality: 100}, logger)
+	before := testutil.ToFloat64(metrics.RPCCalls.WithLabelValues("secret_tool"))
+
+	h := zapMiddleware(logger, nil, obs)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), middleware.ContextSubject, "alice")
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secret_tool"}}`
+		req := r.Clone(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Body = io.NopCloser(strings.NewReader(body))
+		middleware.RPCPeek(middleware.RPCPeekConfig{MaxBodyBytes: 64 * 1024})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			panic(http.ErrAbortHandler)
+		})).ServeHTTP(w, req)
+	}))
+
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	if panicked != http.ErrAbortHandler {
+		t.Fatalf("expected http.ErrAbortHandler to keep propagating, got %v", panicked)
+	}
+	if logs.FilterMessage("request").Len() != 1 {
+		t.Errorf("access log lost on ErrAbortHandler: got %d entries, want 1", logs.FilterMessage("request").Len())
+	}
+	after := testutil.ToFloat64(metrics.RPCCalls.WithLabelValues("secret_tool"))
+	if after != before+1 {
+		t.Errorf("RPC call metric lost on ErrAbortHandler: got delta %v, want 1", after-before)
 	}
 }

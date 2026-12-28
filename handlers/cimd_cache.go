@@ -102,10 +102,21 @@ func cimdCacheHost(key string) string {
 // put stores or replaces key at the front and evicts per-host overflow
 // before global least-recently-used entries.
 func (c *cimdCache) put(key string, client *sealedClient, ttl time.Duration) {
+	// Detach cached strings from the inbound HTTP request buffer so a long
+	// query line cannot stay pinned in memory across 1 000 entries.
+	key = strings.Clone(key)
+	cp := *client
+	cp.ID = strings.Clone(cp.ID)
+	cp.ClientName = strings.Clone(cp.ClientName)
+	if len(client.RedirectURIs) > 0 {
+		cp.RedirectURIs = make([]string, len(client.RedirectURIs))
+		for i, u := range client.RedirectURIs {
+			cp.RedirectURIs[i] = strings.Clone(u)
+		}
+	}
+	host := strings.Clone(cimdCacheHost(key))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cp := *client
-	host := cimdCacheHost(key)
 	e := &cimdCacheEntry{key: key, host: host, client: &cp, expires: c.now().Add(ttl)}
 	if el, ok := c.entries[key]; ok {
 		old := el.Value.(*cimdCacheEntry)

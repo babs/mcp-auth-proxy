@@ -164,10 +164,9 @@ receive no credential at all and refuse every call.
 Enabling or disabling the mode: roll all replicas together. A mixed
 fleet answers `idp_token_missing` when a request crosses replicas.
 Enabling signs every user out once. Disabling keeps sessions through
-refresh, except tokens minted in forwarding mode that exceed 16 KB:
-such an access token is refused as `invalid_token` until refreshed,
-and such a refresh token is refused as `invalid_grant`, so that user
-signs in again.
+refresh: code, access, and refresh tokens keep the 64 KB `open()` cap
+in all modes, so tokens minted in forwarding mode remain openable until
+they rotate to standard tokens.
 
 ## What NOT to do
 

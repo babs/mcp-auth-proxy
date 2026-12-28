@@ -40,7 +40,10 @@ const (
     dt:first-child { margin-top: 0; }
     dd { margin: 0 0 0.25rem; font-family: ui-monospace, "SFMono-Regular", monospace;
          word-break: break-all; }
-    .actions { display: flex; gap: 0.5rem; margin-top: 1.5rem; }
+    .confirm { display: flex; align-items: center; gap: 0.5rem; margin-top: 1.25rem;
+               font-size: 0.95rem; cursor: pointer; }
+    .confirm input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #18181b; }
+    .actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
     button { flex: 1; padding: 0.75rem 1rem; font: inherit;
              border-radius: 0.5rem; cursor: pointer; }
     .approve { background: #18181b; color: #fafafa; border: 1px solid #18181b; }

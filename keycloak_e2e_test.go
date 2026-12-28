@@ -180,6 +180,7 @@ func approveConsent(t *testing.T, client *http.Client, resp *http.Response, prox
 	form := url.Values{
 		"consent_token": {consentToken},
 		"action":        {"approve"},
+		"confirm":       {"yes"},
 	}
 	consentResp, err := client.PostForm(proxyBaseURL+"/consent", form)
 	if err != nil {
