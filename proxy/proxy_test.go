@@ -1,11 +1,13 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1633,5 +1635,74 @@ func TestRedirectFollow_EmptyChunkedPost307(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || hops != 2 {
 		t.Errorf("got status=%d hops=%d, want 200 and 2 hops", resp.StatusCode, hops)
+	}
+}
+
+func TestHandler_StripsReservedTrailersAndUpgrade(t *testing.T) {
+	var gotTrailerSub, gotTrailerGroups, gotTrailerCustom, gotUpgrade string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUpgrade = r.Header.Get("Upgrade")
+		_, _ = io.ReadAll(r.Body)
+		gotTrailerSub = r.Trailer.Get("X-User-Sub")
+		gotTrailerGroups = r.Trailer.Get("X-User-Groups")
+		gotTrailerCustom = r.Trailer.Get("X-Custom-Trailer")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	h, err := Handler(upstream.URL, zap.NewNop(), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), middleware.ContextSubject, "legit-user")
+		ctx = context.WithValue(ctx, middleware.ContextGroups, []string{"readers"})
+		middleware.RPCPeek(middleware.RPCPeekConfig{MaxBodyBytes: 64 * 1024})(h).ServeHTTP(w, r.WithContext(ctx))
+	})
+	srv := httptest.NewServer(wrapped)
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	rawReq := fmt.Sprintf(
+		"POST /mcp HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nTrailer: X-User-Sub, X-User-Groups, X-Custom-Trailer\r\n\r\n%x\r\n%s\r\n0\r\nX-User-Sub: spoofed-admin\r\nX-User-Groups: superadmins\r\nX-Custom-Trailer: keep-me\r\n\r\n",
+		addr, len(body), body,
+	)
+	if _, err := conn.Write([]byte(rawReq)); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if gotTrailerSub != "" || gotTrailerGroups != "" {
+		t.Errorf("reserved trailers leaked upstream: X-User-Sub=%q X-User-Groups=%q", gotTrailerSub, gotTrailerGroups)
+	}
+	if gotTrailerCustom != "keep-me" {
+		t.Errorf("non-reserved trailer dropped: got %q, want %q", gotTrailerCustom, "keep-me")
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "h2c")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if gotUpgrade != "" {
+		t.Errorf("Upgrade header reached upstream: got %q, want empty", gotUpgrade)
 	}
 }

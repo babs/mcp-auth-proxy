@@ -732,6 +732,36 @@ func TestCallback_Forwarding_OversizedCodeRefused(t *testing.T) {
 	}
 }
 
+// Default mode (ForwardIdPToken=false) also enforces FitsOpenCap on both
+// authorization codes and refresh tokens, so an oversized groups claim
+// cannot mint a blob that /token later refuses to open.
+func TestCallbackAndRefresh_OversizedRejectedInDefaultMode(t *testing.T) {
+	tm := newTestTokenManager(t)
+	tm.SetMaxSealedLen(token.PurposeCode, 128)
+	rr := forwardingCallback(t, tm, map[string]any{
+		"access_token": "callback-at", "token_type": "Bearer", "id_token": "dummy",
+	}, false)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("callback status = %d, want 500: %s", rr.Code, rr.Body.String())
+	}
+	if body := oauthErrorOf(t, rr); body.ErrorCode != codeCodeSealFailed {
+		t.Errorf("error_code = %q, want %s", body.ErrorCode, codeCodeSealFailed)
+	}
+	if rr.Header().Get("Location") != "" {
+		t.Error("a code exceeding open() cap was issued in default mode")
+	}
+
+	tm.SetMaxSealedLen(token.PurposeRefresh, 128)
+	_, err := sealRefreshToken(tm, sealedRefresh{
+		Subject: "sub-1",
+		Groups:  []string{strings.Repeat("g", 256)},
+		Typ:     token.PurposeRefresh,
+	})
+	if !errors.Is(err, token.ErrSealedTooLarge) {
+		t.Fatalf("sealRefreshToken err = %v, want token.ErrSealedTooLarge", err)
+	}
+}
+
 // waitOrGiveUp blocks a fake IdP until the test releases it. Bounded, so
 // a lost timeout fails the test instead of hanging it.
 func waitOrGiveUp(release <-chan struct{}) {

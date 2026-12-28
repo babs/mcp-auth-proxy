@@ -125,7 +125,7 @@ func TestConsent_SingleUse_ReplayDetected(t *testing.T) {
 	approvedBefore := testutil.ToFloat64(metrics.ConsentDecisions.WithLabelValues("approved"))
 
 	post := func(consentToken string) *httptest.ResponseRecorder {
-		form := url.Values{"consent_token": {consentToken}, "action": {"approve"}}
+		form := url.Values{"consent_token": {consentToken}, "action": {"approve"}, "confirm": {"yes"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		attachTestConsentCookie(req)
@@ -200,6 +200,9 @@ func TestConsent_Replay_DenyThenApproveFreshToken(t *testing.T) {
 
 	post := func(consentToken, action string) *httptest.ResponseRecorder {
 		form := url.Values{"consent_token": {consentToken}, "action": {action}}
+		if action == "approve" {
+			form.Set("confirm", "yes")
+		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		attachTestConsentCookie(req)
@@ -261,7 +264,7 @@ func TestConsent_Replay_DoesNotExtendExpiry(t *testing.T) {
 	}
 
 	post := func() *httptest.ResponseRecorder {
-		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+		form := url.Values{"consent_token": {tok}, "action": {"approve"}, "confirm": {"yes"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		attachTestConsentCookie(req)
@@ -301,6 +304,9 @@ func TestConsent_SingleUse_ClaimsBeforeDeny(t *testing.T) {
 
 	post := func(action string) *httptest.ResponseRecorder {
 		form := url.Values{"consent_token": {tok}, "action": {action}}
+		if action == "approve" {
+			form.Set("confirm", "yes")
+		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		attachTestConsentCookie(req)
@@ -333,7 +339,7 @@ func TestConsent_SingleUse_NilStoreFallback(t *testing.T) {
 	tok := mintConsentTokenWithJTI(t, tm, uuid.NewString())
 
 	post := func() *httptest.ResponseRecorder {
-		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+		form := url.Values{"consent_token": {tok}, "action": {"approve"}, "confirm": {"yes"}}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		attachTestConsentCookie(req)
@@ -363,7 +369,7 @@ func TestConsent_SingleUse_LegacyEmptyJTI(t *testing.T) {
 
 	tok := mintConsentTokenWithJTI(t, tm, "") // legacy
 
-	form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+	form := url.Values{"consent_token": {tok}, "action": {"approve"}, "confirm": {"yes"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	attachTestConsentCookie(req)
@@ -388,7 +394,7 @@ func TestConsent_SingleUse_StoreErrorFailClosed(t *testing.T) {
 
 	before := testutil.ToFloat64(metrics.AccessDenied.WithLabelValues("replay_store_unavailable"))
 
-	form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+	form := url.Values{"consent_token": {tok}, "action": {"approve"}, "confirm": {"yes"}}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	attachTestConsentCookie(req)

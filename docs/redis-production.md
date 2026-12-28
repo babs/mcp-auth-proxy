@@ -61,7 +61,7 @@ Create a Redis user scoped to the keys the proxy actually uses:
 ```
 ACL SETUSER mcpauth on >s3cr3t \
     ~mcp-auth-proxy:* \
-    +GET +SET +EXISTS +EVALSHA +EVAL +SCRIPT|LOAD
+    +GET +SET +DEL +EXISTS +PING +EVALSHA +EVAL +SCRIPT|LOAD
 ```
 
 The `~mcp-auth-proxy:*` pattern matches the default

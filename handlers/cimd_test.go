@@ -822,3 +822,12 @@ func TestWriteCIMDError_SSRFMatchesFetchDescription(t *testing.T) {
 			rr1.Code, rr1.Body.String(), rr2.Code, rr2.Body.String())
 	}
 }
+
+func TestCIMDRejectSpecialPurpose_DeprecatedIPv6Forms(t *testing.T) {
+	for _, raw := range []string{"fec0::1", "::10.0.0.1", "::ffff:0:10.0.0.1"} {
+		addr := netip.MustParseAddr(raw)
+		if err := cimdRejectSpecialPurpose(addr); err == nil {
+			t.Errorf("cimdRejectSpecialPurpose(%s) = nil, want blocked", raw)
+		}
+	}
+}

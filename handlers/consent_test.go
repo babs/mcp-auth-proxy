@@ -214,6 +214,7 @@ func TestConsent_ApproveRedirectsToIdP(t *testing.T) {
 	form := url.Values{
 		"consent_token": {consentToken},
 		"action":        {"approve"},
+		"confirm":       {"yes"},
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -296,6 +297,7 @@ func TestConsent_ApproveSvrPKCE_H6(t *testing.T) {
 	form := url.Values{
 		"consent_token": {consentToken},
 		"action":        {"approve"},
+		"confirm":       {"yes"},
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -400,6 +402,9 @@ func TestConsent_DecisionCounters(t *testing.T) {
 		form := url.Values{
 			"consent_token": {consentToken},
 			"action":        {action},
+		}
+		if action == "approve" {
+			form.Set("confirm", "yes")
 		}
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -584,6 +589,7 @@ func TestConsent_InterstitialEscapesTargetURL(t *testing.T) {
 	form := url.Values{
 		"consent_token": {consentToken},
 		"action":        {"approve"},
+		"confirm":       {"yes"},
 	}
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1043,7 +1049,7 @@ func TestConsent_CSRF_RejectsCrossSiteAndUnboundSubmits(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before := testutil.ToFloat64(metrics.AccessDenied.WithLabelValues("consent_csrf"))
-			form := url.Values{"consent_token": {tc.token}, "action": {"approve"}}
+			form := url.Values{"consent_token": {tc.token}, "action": {"approve"}, "confirm": {"yes"}}
 			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			for _, c := range tc.cookies {
@@ -1112,4 +1118,143 @@ func TestConsent_CSRF_LogsSanitizedOriginHeaders(t *testing.T) {
 	if strings.ContainsAny(loggedOrigin, "\r\n") || len(loggedOrigin) > 200 || !strings.HasPrefix(loggedOrigin, "https://evil.example") {
 		t.Errorf("logged origin not sanitized/clamped: %q (len=%d)", loggedOrigin, len(loggedOrigin))
 	}
+}
+
+// TestConsent_ApproveRequiresConfirmation verifies that POST /consent
+// refuses an unconfirmed approve (missing or wrong confirm value) by
+// re-rendering the consent page with a notice, a fresh JTI, and a
+// consent_unconfirmed warning log without issuing a flow cookie or IdP
+// redirect, while Deny still succeeds without confirm.
+func TestConsent_ApproveRequiresConfirmation(t *testing.T) {
+	tm := newTestTokenManager(t)
+	core, logs := observer.New(zapcore.WarnLevel)
+	h := Consent(tm, zap.New(core), testBaseURL, testOAuth2Config(), ConsentConfig{})
+
+	for _, tc := range []struct {
+		name string
+		form string
+	}{
+		{"missing_confirm", "action=approve"},
+		{"wrong_confirm", "action=approve&confirm=no"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.TakeAll()
+			tok := mintConsentToken(t, tm, "https://app.example.com/cb", "s")
+			body := "consent_token=" + url.QueryEscape(tok) + "&" + tc.form
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			attachTestConsentCookie(req)
+			rr := httptest.NewRecorder()
+			h(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 re-rendered consent page", rr.Code)
+			}
+			got := rr.Body.String()
+			if strings.Contains(got, `http-equiv="refresh"`) {
+				t.Fatalf("unconfirmed approve must not render navigation interstitial:\n%s", got)
+			}
+			if !strings.Contains(got, "Please tick the confirmation box before approving.") {
+				t.Errorf("re-rendered consent page missing confirmation notice:\n%s", got)
+			}
+			if !strings.Contains(got, `<input type="checkbox" name="confirm" value="yes" required>`) {
+				t.Errorf("consent form missing required confirmation checkbox:\n%s", got)
+			}
+			if !strings.Contains(got, `name="action" value="deny" formnovalidate`) {
+				t.Errorf("consent form Deny button missing formnovalidate:\n%s", got)
+			}
+			for _, c := range rr.Result().Cookies() {
+				if strings.Contains(c.Name, "mcp_flow") {
+					t.Errorf("unconfirmed approve must not set flow cookie %q", c.Name)
+				}
+			}
+			warns := logs.FilterMessage("consent_unconfirmed").All()
+			if len(warns) != 1 {
+				t.Fatalf("got %d consent_unconfirmed warnings, want 1", len(warns))
+			}
+			if cid, _ := warns[0].ContextMap()["client_id"].(string); cid == "" {
+				t.Errorf("consent_unconfirmed log missing client_id: %v", warns[0].ContextMap())
+			}
+		})
+	}
+
+	t.Run("unconfirmed_rerender_mints_fresh_jti_usable_with_replay_store", func(t *testing.T) {
+		store := replay.NewMemoryStore()
+		t.Cleanup(func() { _ = store.Close() })
+		hReplay := Consent(tm, zap.NewNop(), testBaseURL, testOAuth2Config(), ConsentConfig{ReplayStore: store})
+
+		origJTI := uuid.NewString()
+		tok := mintConsentTokenWithJTI(t, tm, origJTI)
+		var orig sealedConsent
+		if err := tm.OpenJSON(tok, &orig, token.PurposeConsent); err != nil {
+			t.Fatalf("open original consent token: %v", err)
+		}
+
+		req1 := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader("consent_token="+url.QueryEscape(tok)+"&action=approve"))
+		req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req1)
+		rr1 := httptest.NewRecorder()
+		hReplay(rr1, req1)
+		if rr1.Code != http.StatusOK || strings.Contains(rr1.Body.String(), `http-equiv="refresh"`) {
+			t.Fatalf("first unconfirmed submit: status=%d body=%s", rr1.Code, rr1.Body.String())
+		}
+
+		freshTok := extractConsentToken(t, rr1.Body.String())
+		var fresh sealedConsent
+		if err := tm.OpenJSON(freshTok, &fresh, token.PurposeConsent); err != nil {
+			t.Fatalf("open re-rendered consent token: %v", err)
+		}
+		if fresh.JTI == "" || fresh.JTI == origJTI {
+			t.Fatalf("re-rendered consent token JTI = %q, want fresh non-empty JTI != %q", fresh.JTI, origJTI)
+		}
+		if !fresh.ExpiresAt.Equal(orig.ExpiresAt) {
+			t.Errorf("re-rendered ExpiresAt = %v, want original %v (must not extend TTL)", fresh.ExpiresAt, orig.ExpiresAt)
+		}
+
+		// Re-submitting the fresh token with confirm=yes must succeed even with
+		// origJTI already claimed by the first POST.
+		req2 := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader("consent_token="+url.QueryEscape(freshTok)+"&action=approve&confirm=yes"))
+		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req2)
+		rr2 := httptest.NewRecorder()
+		hReplay(rr2, req2)
+		if rr2.Code != http.StatusOK || !strings.Contains(rr2.Body.String(), `http-equiv="refresh"`) {
+			t.Fatalf("confirmed submit with fresh JTI failed: status=%d body=%s", rr2.Code, rr2.Body.String())
+		}
+		var sawFlowCookie bool
+		for _, c := range rr2.Result().Cookies() {
+			if strings.Contains(c.Name, "mcp_flow") {
+				sawFlowCookie = true
+			}
+		}
+		if !sawFlowCookie {
+			t.Error("confirmed submit did not set mcp_flow cookie")
+		}
+	})
+
+	t.Run("repeated_confirm_rejected", func(t *testing.T) {
+		tok := mintConsentToken(t, tm, "https://app.example.com/cb", "s")
+		body := "consent_token=" + url.QueryEscape(tok) + "&action=approve&confirm=yes&confirm=yes"
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
+		rr := httptest.NewRecorder()
+		h(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("repeated confirm status = %d, want 400", rr.Code)
+		}
+	})
+
+	t.Run("deny_succeeds_without_confirm", func(t *testing.T) {
+		tok := mintConsentToken(t, tm, "https://app.example.com/cb", "s")
+		body := "consent_token=" + url.QueryEscape(tok) + "&action=deny"
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/consent", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		attachTestConsentCookie(req)
+		rr := httptest.NewRecorder()
+		h(rr, req)
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `http-equiv="refresh"`) {
+			t.Fatalf("deny without confirm failed: status=%d body=%s", rr.Code, rr.Body.String())
+		}
+	})
 }

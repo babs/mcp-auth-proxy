@@ -456,10 +456,10 @@ func callbackHandler(tm *token.Manager, logger *zap.Logger, audience string, oau
 		}
 
 		code, err := tm.SealJSON(sc, token.PurposeCode)
-		if err == nil && cbCfg.ForwardIdPToken && !tm.FitsOpenCap(code, token.PurposeCode) {
-			// The IdP refresh token pushed the code past its open() cap
-			// (usually a very large groups claim on top of it): refuse
-			// now rather than issue a code /token cannot open.
+		if err == nil && !tm.FitsOpenCap(code, token.PurposeCode) {
+			// Payload (e.g. a very large groups claim or forwarded IdP refresh
+			// token) pushed the code past its open() cap: refuse now rather
+			// than issue a code /token cannot open.
 			err = token.ErrSealedTooLarge
 		}
 		if err != nil {

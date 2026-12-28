@@ -263,9 +263,10 @@ func buildTestProxy(t *testing.T, oidcProvider *mockOIDCProvider, mcpServer *moc
 	if err != nil {
 		t.Fatalf("token.NewManager: %v", err)
 	}
+	configureTokenCaps(tm)
 
 	var replayStore replay.Store
-	idpRefresher := enableForwarding(cfg, tm, oauth2Cfg)
+	idpRefresher := enableForwarding(cfg, oauth2Cfg)
 	if opt.forwardIdPToken {
 		mem := replay.NewMemoryStore()
 		t.Cleanup(func() { _ = mem.Close() })
@@ -1110,7 +1111,7 @@ func TestE2E_ConsentFlowThroughProductionRouter(t *testing.T) {
 	}
 
 	consentToken := extractE2EConsentToken(t, string(page))
-	form := url.Values{"consent_token": {consentToken}, "action": {"approve"}}
+	form := url.Values{"consent_token": {consentToken}, "action": {"approve"}, "confirm": {"yes"}}
 	consentReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/consent", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("build /consent: %v", err)
@@ -1243,7 +1244,7 @@ func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-			form := url.Values{"consent_token": {prefetchedToken}, "action": {"approve"}}
+			form := url.Values{"consent_token": {prefetchedToken}, "action": {"approve"}, "confirm": {"yes"}}
 			postReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/consent", strings.NewReader(form.Encode()))
 			if err != nil {
 				t.Fatal(err)
@@ -1298,7 +1299,7 @@ func TestE2E_ConsentCSRF_PreFetchedTokenRejectedInVictimBrowser(t *testing.T) {
 		}
 		tok := extractE2EConsentToken(t, string(page))
 
-		form := url.Values{"consent_token": {tok}, "action": {"approve"}}
+		form := url.Values{"consent_token": {tok}, "action": {"approve"}, "confirm": {"yes"}}
 		postReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxyServer.URL+"/consent", strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -1466,7 +1467,7 @@ func runCIMDClientFlow(t *testing.T, preference string, methods []string) {
 		t.Fatalf("GET /authorize = %d, want the consent page naming the document's client_name and host:\n%s", status, page)
 	}
 
-	status, _, interstitial := do(t, http.MethodPost, proxyServer.URL+"/consent", url.Values{"consent_token": {extractE2EConsentToken(t, page)}, "action": {"approve"}})
+	status, _, interstitial := do(t, http.MethodPost, proxyServer.URL+"/consent", url.Values{"consent_token": {extractE2EConsentToken(t, page)}, "action": {"approve"}, "confirm": {"yes"}})
 	if status != http.StatusOK {
 		t.Fatalf("POST /consent = %d: %s", status, interstitial)
 	}

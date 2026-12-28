@@ -33,6 +33,9 @@ stays clean.
 3. **Automated test rig.** A CI job that drove `/authorize` and
    expected a 302 now sees a 200 HTML page; whatever scraped
    the form the wrong way looks like a denial in the logs.
+   Approving via `POST /consent` also requires `confirm=yes`
+   alongside `action=approve` (otherwise the proxy logs
+   `consent_unconfirmed` and re-renders the consent page in 200).
    Same trap one step later: `POST /consent` no longer 302s
    either — approve/deny answer with a 200 navigation
    interstitial whose `meta http-equiv="refresh"` carries the

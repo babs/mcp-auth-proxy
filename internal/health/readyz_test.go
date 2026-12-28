@@ -154,3 +154,32 @@ func TestReadyz_Singleflight_CoalescesConcurrentMisses(t *testing.T) {
 		t.Errorf("singleflight did not coalesce: %d Exists calls for %d concurrent probes", got, n)
 	}
 }
+
+type slowCancelStore struct {
+	fakeStore
+	delay time.Duration
+}
+
+func (s *slowCancelStore) Exists(ctx context.Context, _ string) (bool, error) {
+	select {
+	case <-time.After(s.delay):
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func TestReadyz_CallerCancelDoesNotPoisonCache(t *testing.T) {
+	h := Readyz(&slowCancelStore{delay: 40 * time.Millisecond}, zap.NewNop(), nil)
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel1()
+	rr1 := httptest.NewRecorder()
+	h(rr1, httptest.NewRequestWithContext(ctx1, http.MethodGet, "/readyz", nil))
+
+	rr2 := httptest.NewRecorder()
+	h(rr2, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/readyz", nil))
+	if rr2.Code != http.StatusOK {
+		t.Errorf("healthy caller after aborted probe got status=%d (%s), want 200", rr2.Code, rr2.Body.String())
+	}
+}

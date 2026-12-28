@@ -162,10 +162,11 @@ func main() {
 	// closes that gap via increase(metric[window]).
 	tm.SetLogger(logger)
 	tm.SetGroupsMaxBytes(cfg.GroupsClaimMaxBytes)
+	configureTokenCaps(tm)
 	tm.SetSealMetric(func(purpose string) {
 		metrics.TokenSeals.WithLabelValues(purpose).Inc()
 	})
-	idpRefresher := enableForwarding(cfg, tm, oauth2Cfg)
+	idpRefresher := enableForwarding(cfg, oauth2Cfg)
 	if idpRefresher != nil {
 		logger.Info("upstream_forward_idp_token_enabled", zap.Strings("idp_scopes", oauth2Cfg.Scopes))
 	}
@@ -948,88 +949,92 @@ func zapMiddleware(logger *zap.Logger, skipRE *regexp.Regexp, rpcObs *rpcMetrics
 			// that are only known after auth and body inspection. A pointer
 			// survives r.WithContext hops between middleware layers.
 			ctx, rec := middleware.InjectLogRecord(r.Context())
-			next.ServeHTTP(ww, r.WithContext(ctx))
+			// Emit the access log and RPC metrics in a defer so an abrupt
+			// client disconnect mid-response (ReverseProxy panicking with
+			// http.ErrAbortHandler) cannot suppress audit telemetry.
+			defer func() {
+				// req_bytes: Content-Length of the inbound request. -1 when
+				// the client used chunked encoding or omitted the header — kept
+				// as-is so the field is unambiguous rather than conflated with
+				// a true zero-byte body.
+				// resp_bytes: cumulative bytes the handler wrote through the
+				// chi response wrapper. For SSE / streaming responses this is
+				// the whole stream size (only finalized when the handler
+				// returns), which is the intended signal for volume auditing.
+				fields := []zap.Field{
+					zap.String("method", r.Method),
+					zap.String("path", r.URL.Path),
+					zap.Int("status", ww.Status()),
+					zap.Duration("duration", time.Since(start)),
+					zap.Int64("req_bytes", r.ContentLength),
+					zap.Int("resp_bytes", ww.BytesWritten()),
+					// Distinguishes the negotiated HTML error page from the
+					// JSON body on the same status and path — resp_bytes
+					// stopped being that fingerprint when the page landed
+					// (see the client-registration-expired runbook).
+					zap.String("resp_content_type", ww.Header().Get("Content-Type")),
+					zap.String("request_id", chimw.GetReqID(ctx)),
+				}
+				if rec.Sub != "" {
+					fields = append(fields, zap.String("sub", rec.Sub))
+				}
+				if rec.Email != "" {
+					fields = append(fields, zap.String("email", rec.Email))
+				}
+				if rec.RPCMethod != "" {
+					fields = append(fields, zap.String("rpc_method", rec.RPCMethod))
+				}
+				if rec.RPCTool != "" {
+					fields = append(fields, zap.String("rpc_tool", rec.RPCTool))
+				}
+				if rec.RPCID != "" {
+					fields = append(fields, zap.String("rpc_id", rec.RPCID))
+				}
+				if ua := sanitizeUserAgent(r.UserAgent()); ua != "" {
+					fields = append(fields, zap.String("user_agent", ua))
+				}
+				if rec.UpstreamStatus != 0 {
+					fields = append(fields, zap.Int("upstream_status", rec.UpstreamStatus))
+				}
+				logger.Info("request", fields...)
 
-			// req_bytes: Content-Length of the inbound request. -1 when
-			// the client used chunked encoding or omitted the header — kept
-			// as-is so the field is unambiguous rather than conflated with
-			// a true zero-byte body.
-			// resp_bytes: cumulative bytes the handler wrote through the
-			// chi response wrapper. For SSE / streaming responses this is
-			// the whole stream size (only finalized when the handler
-			// returns), which is the intended signal for volume auditing.
-			fields := []zap.Field{
-				zap.String("method", r.Method),
-				zap.String("path", r.URL.Path),
-				zap.Int("status", ww.Status()),
-				zap.Duration("duration", time.Since(start)),
-				zap.Int64("req_bytes", r.ContentLength),
-				zap.Int("resp_bytes", ww.BytesWritten()),
-				// Distinguishes the negotiated HTML error page from the
-				// JSON body on the same status and path — resp_bytes
-				// stopped being that fingerprint when the page landed
-				// (see the client-registration-expired runbook).
-				zap.String("resp_content_type", ww.Header().Get("Content-Type")),
-				zap.String("request_id", chimw.GetReqID(ctx)),
-			}
-			if rec.Sub != "" {
-				fields = append(fields, zap.String("sub", rec.Sub))
-			}
-			if rec.Email != "" {
-				fields = append(fields, zap.String("email", rec.Email))
-			}
-			if rec.RPCMethod != "" {
-				fields = append(fields, zap.String("rpc_method", rec.RPCMethod))
-			}
-			if rec.RPCTool != "" {
-				fields = append(fields, zap.String("rpc_tool", rec.RPCTool))
-			}
-			if rec.RPCID != "" {
-				fields = append(fields, zap.String("rpc_id", rec.RPCID))
-			}
-			if ua := sanitizeUserAgent(r.UserAgent()); ua != "" {
-				fields = append(fields, zap.String("user_agent", ua))
-			}
-			if rec.UpstreamStatus != 0 {
-				fields = append(fields, zap.Int("upstream_status", rec.UpstreamStatus))
-			}
-			logger.Info("request", fields...)
-
-			// RPC metrics observed AFTER the log line so a panic in the
-			// observer cannot lose the access-log entry. Two axes:
-			//
-			//  - per-tool counters (mcp_auth_rpc_calls_total{tool}, …):
-			//    single-call tools/call fires once with extracted tool
-			//    name + actual bytes; a batch fires PER tools/call entry
-			//    with that entry's tool name and 0/0 bytes (no honest
-			//    per-call attribution inside a batch).
-			//  - batch counters (mcp_auth_rpc_batches_total +
-			//    rpc_batch_bytes_total{direction}, no tool label): one
-			//    increment per batch HTTP request that contained at
-			//    least one tools/call entry, carrying the request's
-			//    actual Content-Length / BytesWritten.
-			//
-			// Protocol-level methods (initialize, notifications/*,
-			// tools/list, prompts/*, …) and batches without any
-			// tools/call entry are skipped entirely so the `_unknown`
-			// bucket reliably means "tools/call with malformed
-			// params.name".
-			if rpcObs != nil {
-				if rec.RPCMethod == "tools/call" {
-					rpcObs.perTool(rec.RPCTool, ww.Status(), r.ContentLength, ww.BytesWritten())
-				} else {
-					var hadToolsCall bool
-					for _, call := range rec.RPCBatch {
-						if call.Method == "tools/call" {
-							rpcObs.perTool(call.Tool, ww.Status(), 0, 0)
-							hadToolsCall = true
+				// RPC metrics observed AFTER the log line so a panic in the
+				// observer cannot lose the access-log entry. Two axes:
+				//
+				//  - per-tool counters (mcp_auth_rpc_calls_total{tool}, …):
+				//    single-call tools/call fires once with extracted tool
+				//    name + actual bytes; a batch fires PER tools/call entry
+				//    with that entry's tool name and 0/0 bytes (no honest
+				//    per-call attribution inside a batch).
+				//  - batch counters (mcp_auth_rpc_batches_total +
+				//    rpc_batch_bytes_total{direction}, no tool label): one
+				//    increment per batch HTTP request that contained at
+				//    least one tools/call entry, carrying the request's
+				//    actual Content-Length / BytesWritten.
+				//
+				// Protocol-level methods (initialize, notifications/*,
+				// tools/list, prompts/*, …) and batches without any
+				// tools/call entry are skipped entirely so the `_unknown`
+				// bucket reliably means "tools/call with malformed
+				// params.name".
+				if rpcObs != nil {
+					if rec.RPCMethod == "tools/call" {
+						rpcObs.perTool(rec.RPCTool, ww.Status(), r.ContentLength, ww.BytesWritten())
+					} else {
+						var hadToolsCall bool
+						for _, call := range rec.RPCBatch {
+							if call.Method == "tools/call" {
+								rpcObs.perTool(call.Tool, ww.Status(), 0, 0)
+								hadToolsCall = true
+							}
+						}
+						if hadToolsCall {
+							rpcObs.batch(ww.Status(), r.ContentLength, ww.BytesWritten())
 						}
 					}
-					if hadToolsCall {
-						rpcObs.batch(ww.Status(), r.ContentLength, ww.BytesWritten())
-					}
 				}
-			}
+			}()
+			next.ServeHTTP(ww, r.WithContext(ctx))
 		})
 	}
 }
@@ -1049,17 +1054,22 @@ func newOAuth2Config(cfg *config.Config, endpoint oauth2.Endpoint) *oauth2.Confi
 	}
 }
 
-// enableForwarding returns nil when the mode is off. When on, it raises
-// the open() cap for the three sealed types that then carry IdP tokens;
-// every other type keeps the tighter default.
-func enableForwarding(cfg *config.Config, tm *token.Manager, oauth2Cfg *oauth2.Config) *handlers.IdPRefresher {
-	if !cfg.UpstreamForwardIdPToken {
-		return nil
-	}
+// configureTokenCaps raises the open() cap for codes, access tokens,
+// and refresh tokens to ForwardingMaxSealedLen in all modes: a large
+// groups claim or forwarded IdP tokens push those sealed blobs past
+// the 16 KiB base cap. Client, session, and consent blobs keep 16 KiB.
+func configureTokenCaps(tm *token.Manager) {
 	for _, purpose := range []string{token.PurposeCode, token.PurposeAccess, token.PurposeRefresh} {
 		tm.SetMaxSealedLen(purpose, token.ForwardingMaxSealedLen)
 	}
-	// Same 10 s budget as the /callback code exchange.
+}
+
+// enableForwarding returns nil when the mode is off, or an IdPRefresher
+// with the same 10 s budget as the /callback code exchange.
+func enableForwarding(cfg *config.Config, oauth2Cfg *oauth2.Config) *handlers.IdPRefresher {
+	if !cfg.UpstreamForwardIdPToken {
+		return nil
+	}
 	return handlers.NewIdPRefresher(oauth2Cfg, 10*time.Second)
 }
 

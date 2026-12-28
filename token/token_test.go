@@ -1,6 +1,7 @@
 package token
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -509,5 +510,24 @@ func TestIssue_CapsGroupsToHeaderBudget(t *testing.T) {
 		if n == 2000 && len(claims.Groups) >= n {
 			t.Errorf("groups=%d: nothing was truncated", n)
 		}
+		if _, err := tm.Validate(at); err != nil {
+			t.Errorf("groups=%d: Issue minted a %d-byte token that Validate rejected: %v", n, len(at), err)
+		}
+	}
+}
+
+func TestIssue_RejectsTokenExceedingOpenCap(t *testing.T) {
+	tm, err := NewManager([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm.SetMaxSealedLen(PurposeAccess, 1024)
+	groups := make([]string, 30)
+	for i := range groups {
+		groups[i] = fmt.Sprintf("CN=app-team-engineering-group-%03d,OU=Groups,DC=corp,DC=example", i)
+	}
+	_, _, err = tm.Issue("https://proxy.example", "sub", "user@example.com", "cid", groups, time.Hour, "https://proxy.example/mcp")
+	if !errors.Is(err, ErrSealedTooLarge) {
+		t.Fatalf("Issue err = %v, want ErrSealedTooLarge", err)
 	}
 }

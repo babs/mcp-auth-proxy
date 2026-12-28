@@ -49,14 +49,14 @@ const sealRotationThreshold uint64 = 1 << 28
 // timeout on grown inputs.
 const maxSealedLen = 16 * 1024
 
-// ForwardingMaxSealedLen is the open() cap for codes, access tokens and
-// refresh tokens in upstream IdP token forwarding mode, where they also
-// carry IdP tokens (an Entra access token with a groups claim runs to
-// several KB). Pinned to the 64 KB header block (MaxHeaderBytes in
-// main.go): an access token longer than that cannot reach the proxy in
-// an Authorization header at all, so a higher cap would only widen the
-// decode work an attacker can force without admitting any legitimate
-// token.
+// ForwardingMaxSealedLen is the 64 KiB open() cap for codes, access
+// tokens, and refresh tokens in all modes. A large groups claim (up to
+// GROUPS_CLAIM_MAX_BYTES) or forwarded IdP tokens push those sealed
+// blobs past the 16 KiB base cap. Pinned to the 64 KB header block
+// (MaxHeaderBytes in main.go): an access token longer than that cannot
+// reach the proxy in an Authorization header at all, so a higher cap
+// would only widen the decode work an attacker can force without
+// admitting any legitimate token.
 const ForwardingMaxSealedLen = 64 << 10
 
 // idpTokenExpirySkew is taken off the IdP access token's expiry when
@@ -75,9 +75,9 @@ const minForwardingLifetime = 60 * time.Second
 // when the IdP issues access tokens that live under two minutes.
 var errIdPTokenLifetime = errors.New("idp access token expires too soon")
 
-// ErrSealedTooLarge is returned by IssueWithIdPToken when the sealed
-// access token would exceed the access open() cap — the token would be
-// minted and then refused on every request.
+// ErrSealedTooLarge is returned by Issue and IssueWithIdPToken (and
+// callers checking FitsOpenCap) when a sealed token would exceed its
+// open() cap — the token would be minted and then refused on open.
 var ErrSealedTooLarge = errors.New("sealed token exceeds the open() cap")
 
 // Purpose constants bind every sealed payload to a specific role via AEAD
@@ -309,8 +309,9 @@ func (m *Manager) SetGroupsMaxBytes(n int) {
 }
 
 // SetMaxSealedLen sets the open() length cap for one purpose; n <= 0
-// restores the default maxSealedLen. Forwarding mode raises it for
-// codes, access and refresh tokens, which then carry IdP tokens. Call
+// restores the purpose's built-in default (ForwardingMaxSealedLen for
+// PurposeAccess, maxSealedLen for other purposes). Startup raises code,
+// access, and refresh caps to ForwardingMaxSealedLen in all modes. Call
 // during startup only: the map is read without a lock afterwards.
 func (m *Manager) SetMaxSealedLen(purpose string, n int) {
 	if n <= 0 {
@@ -324,17 +325,23 @@ func (m *Manager) SetMaxSealedLen(purpose string, n int) {
 }
 
 // FitsOpenCap reports whether sealed passes the open() length cap for
-// purpose. Forwarding mode checks codes and refresh tokens with it right
-// after sealing, so a payload swollen by IdP tokens is refused at mint
-// time instead of being handed out and failing to open later.
+// purpose. Handlers check codes and refresh tokens with it right after
+// sealing, so an oversized payload is refused at mint time instead of
+// being handed out and failing to open later.
 func (m *Manager) FitsOpenCap(sealed, purpose string) bool {
 	return len(sealed) <= m.maxSealedLenFor(purpose)
 }
 
 // maxSealedLenFor returns the open() cap for purpose.
+// PurposeAccess defaults to ForwardingMaxSealedLen because DefaultGroupsMaxBytes
+// (32 KiB) produces base64url tokens above the 16 KiB base cap even outside
+// forwarding mode.
 func (m *Manager) maxSealedLenFor(purpose string) int {
 	if n, ok := m.sealedCaps[purpose]; ok {
 		return n
+	}
+	if purpose == PurposeAccess {
+		return ForwardingMaxSealedLen
 	}
 	return maxSealedLen
 }
@@ -474,7 +481,7 @@ func (m *Manager) OpenJSON(sealed string, v any, purpose string) error {
 func (m *Manager) Issue(audience, subject, email, clientID string, groups []string, ttl time.Duration, resource string) (string, *Claims, error) {
 	groups = capGroups(groups, m.logger, subject, m.groupsMaxBytes)
 	now := time.Now()
-	return m.issue(&Claims{
+	encoded, claims, err := m.issue(&Claims{
 		TokenID:   uuid.New().String(),
 		Typ:       PurposeAccess,
 		Audience:  audience,
@@ -486,6 +493,13 @@ func (m *Manager) Issue(audience, subject, email, clientID string, groups []stri
 		IssuedAt:  now,
 		ExpiresAt: now.Add(ttl),
 	})
+	if err != nil {
+		return "", nil, err
+	}
+	if len(encoded) > m.maxSealedLenFor(PurposeAccess) {
+		return "", nil, ErrSealedTooLarge
+	}
+	return encoded, claims, nil
 }
 
 // IssueWithIdPToken is Issue for forwarding mode: it also seals

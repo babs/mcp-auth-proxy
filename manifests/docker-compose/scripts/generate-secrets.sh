@@ -28,7 +28,8 @@ fi
 # Generate a 64-char URL-safe base64 signing secret.
 TOKEN_SECRET="$("$HELPER")"
 
-# Write .env with the generated secret, preserving all other lines verbatim.
+# Write .env owner-only (0600) so TOKEN_SIGNING_SECRET is not world-readable.
+umask 077
 while IFS= read -r line; do
   if [[ "$line" == TOKEN_SIGNING_SECRET=* ]]; then
     printf 'TOKEN_SIGNING_SECRET=%s\n' "$TOKEN_SECRET"

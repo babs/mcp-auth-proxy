@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/babs/mcp-auth-proxy/config"
 	"github.com/babs/mcp-auth-proxy/metrics"
@@ -317,5 +318,40 @@ func TestCIMDCache_PerHostCapPreventsGlobalThrashing(t *testing.T) {
 	}
 	if _, res := c.get(legitKey); res != cimdCacheHit {
 		t.Errorf("legitimate host entry evicted by single hostile domain: got %s, want hit", res)
+	}
+}
+
+func TestCIMDCache_ClonesStringsFromRequestBuffer(t *testing.T) {
+	c := newCIMDCache(nil)
+	// Simulate a 64 KiB inbound HTTP request line whose substring becomes client_id.
+	buf := strings.Repeat("x", 60*1024) + "https://app.example.com/client.json" + strings.Repeat("y", 4*1024)
+	start := 60 * 1024
+	keySub := buf[start : start+len("https://app.example.com/client.json")]
+	c.put(keySub, &sealedClient{
+		ID:           keySub,
+		ClientName:   buf[start : start+12],
+		RedirectURIs: []string{keySub},
+	}, time.Hour)
+
+	bufStart := uintptr(unsafe.Pointer(unsafe.StringData(buf)))
+	bufEnd := bufStart + uintptr(len(buf))
+	aliasesBuf := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		p := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+		return p >= bufStart && p < bufEnd
+	}
+
+	el := c.entries[keySub]
+	entry := el.Value.(*cimdCacheEntry)
+	if aliasesBuf(entry.key) {
+		t.Error("cached entry.key aliases the 64 KiB inbound buffer")
+	}
+	if aliasesBuf(entry.host) {
+		t.Error("cached entry.host aliases the 64 KiB inbound buffer")
+	}
+	if aliasesBuf(entry.client.ID) || aliasesBuf(entry.client.ClientName) || aliasesBuf(entry.client.RedirectURIs[0]) {
+		t.Error("cached client fields alias the 64 KiB inbound buffer")
 	}
 }
