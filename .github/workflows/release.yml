@@ -71,8 +71,6 @@ jobs:
           echo PLATFORM_TAGS=${PLATFORM_TAGS#,} | tee -a $GITHUB_OUTPUT >> $GITHUB_ENV
           echo TARGETS=${TARGETS#,} | tee -a $GITHUB_OUTPUT >>$GITHUB_ENV
 
-          MODULE=$(grep module go.mod | cut -d\  -f2)
-          BINBASE=${MODULE##*/}
           VERSION=${VERSION:-$GITHUB_REF_NAME}
           VERSION=${VERSION:-v0.0.0}
           COMMIT_HASH="$(git rev-parse --short HEAD 2>/dev/null)"

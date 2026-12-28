@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 type Config struct {

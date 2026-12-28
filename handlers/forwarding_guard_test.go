@@ -18,9 +18,9 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/time/rate"
 
-	"github.com/babs/mcp-auth-proxy/metrics"
-	"github.com/babs/mcp-auth-proxy/replay"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 // The code travels in a redirect URL: only the IdP refresh token may be

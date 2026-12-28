@@ -3,7 +3,7 @@ package handlers
 import (
 	"testing"
 
-	"github.com/babs/mcp-auth-proxy/config"
+	"github.com/babs/mcp-auth-proxy/v2/config"
 )
 
 func TestCIMDPublicMethodNegotiation(t *testing.T) {

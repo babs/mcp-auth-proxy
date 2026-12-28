@@ -15,12 +15,12 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
 
-	"github.com/babs/mcp-auth-proxy/config"
-	"github.com/babs/mcp-auth-proxy/handlers"
-	"github.com/babs/mcp-auth-proxy/middleware"
-	"github.com/babs/mcp-auth-proxy/proxy"
-	"github.com/babs/mcp-auth-proxy/replay"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/config"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/proxy"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 // TestForwardingWiring pins what main builds for UPSTREAM_FORWARD_IDP_TOKEN

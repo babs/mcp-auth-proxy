@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/babs/mcp-auth-proxy/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
 )
 
 // TestE2E_CallbackBoundToApprovingBrowser is the consent-bypass attack one

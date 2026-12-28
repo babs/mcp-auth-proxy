@@ -21,8 +21,8 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
 
-	"github.com/babs/mcp-auth-proxy/replay"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 const (

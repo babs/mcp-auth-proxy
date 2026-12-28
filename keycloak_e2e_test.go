@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/babs/mcp-auth-proxy/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
 )
 
 const (

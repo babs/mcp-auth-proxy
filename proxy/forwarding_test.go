@@ -11,8 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/zap"
 
-	"github.com/babs/mcp-auth-proxy/metrics"
-	"github.com/babs/mcp-auth-proxy/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
 )
 
 const fwdIdPAccessToken = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJhcGk6Ly91cHN0cmVhbSJ9.c2lnbmF0dXJl"

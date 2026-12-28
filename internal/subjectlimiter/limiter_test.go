@@ -11,7 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/babs/mcp-auth-proxy/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
 )
 
 // TestLimiter_EvictsIdle: pruneOnce removes entries with no in-flight

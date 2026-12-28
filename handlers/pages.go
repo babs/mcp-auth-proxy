@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/babs/mcp-auth-proxy/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
 )
 
 // Shared style for the proxy-rendered pages. One source per rule, so a

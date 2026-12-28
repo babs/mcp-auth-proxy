@@ -11,7 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/babs/mcp-auth-proxy/replay"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
 )
 
 // fakeStore counts Exists calls so cache + singleflight behavior can

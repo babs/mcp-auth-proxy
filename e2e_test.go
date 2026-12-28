@@ -30,12 +30,12 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/babs/mcp-auth-proxy/config"
-	"github.com/babs/mcp-auth-proxy/handlers"
-	"github.com/babs/mcp-auth-proxy/middleware"
-	"github.com/babs/mcp-auth-proxy/proxy"
-	"github.com/babs/mcp-auth-proxy/replay"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/config"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/proxy"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 // mockOIDCProvider spins up a fake OIDC provider with discovery, JWKS, and token endpoint.
