@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/babs/mcp-auth-proxy/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
 )
 
 const fwdUpstreamScope = "api://upstream-app/access_as_user"

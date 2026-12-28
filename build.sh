@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODULE=$(grep module go.mod | cut -d\  -f2)
-BINBASE=${MODULE##*/}
+MODULE=$(awk '$1 == "module" { print $2; exit }' go.mod)
+# Strip Go SIV major-version suffix (/v2, /v3, ...) so binary, image, and repo URL keep the repository name.
+REPO_PATH=$(sed -E 's#/v[0-9]+$##' <<<"$MODULE")
+BINBASE=${REPO_PATH##*/}
 VERSION=${VERSION:-${GITHUB_REF_NAME:-}}
 VERSION=${VERSION:-v0.0.0}
 COMMIT_HASH="$(git rev-parse --short HEAD 2>/dev/null)"
@@ -10,7 +12,7 @@ COMMIT_HASH=${COMMIT_HASH:-00000000}
 DIRTY=$(git diff --quiet 2>/dev/null || echo '-dirty')
 BUILD_TIMESTAMP=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 BUILDER=$(go version)
-PROJECT_URL="https://${MODULE}"
+PROJECT_URL="https://${REPO_PATH}"
 
 LDFLAGS=(
     "-s" "-w"

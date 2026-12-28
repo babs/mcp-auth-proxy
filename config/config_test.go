@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 	"maps"
 	"os"
 	"path/filepath"

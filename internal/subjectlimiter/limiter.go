@@ -26,8 +26,8 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sync/semaphore"
 
-	"github.com/babs/mcp-auth-proxy/metrics"
-	"github.com/babs/mcp-auth-proxy/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
 )
 
 const (

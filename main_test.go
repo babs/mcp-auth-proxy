@@ -26,11 +26,11 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"github.com/babs/mcp-auth-proxy/config"
-	"github.com/babs/mcp-auth-proxy/handlers"
-	"github.com/babs/mcp-auth-proxy/metrics"
-	"github.com/babs/mcp-auth-proxy/middleware"
-	tok "github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/config"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
+	tok "github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 // TestCIDRAwareKey covers R2-H1: keying walks XFF right-to-left from

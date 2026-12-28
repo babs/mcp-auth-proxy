@@ -1,4 +1,4 @@
-module github.com/babs/mcp-auth-proxy
+module github.com/babs/mcp-auth-proxy/v2
 
 go 1.27.5
 

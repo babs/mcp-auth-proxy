@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/babs/mcp-auth-proxy/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
 	"go.uber.org/zap"
 )
 

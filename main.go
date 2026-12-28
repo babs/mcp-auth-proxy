@@ -26,15 +26,15 @@ import (
 	"golang.org/x/term"
 	"golang.org/x/time/rate"
 
-	"github.com/babs/mcp-auth-proxy/config"
-	"github.com/babs/mcp-auth-proxy/handlers"
-	"github.com/babs/mcp-auth-proxy/internal/health"
-	"github.com/babs/mcp-auth-proxy/internal/subjectlimiter"
-	"github.com/babs/mcp-auth-proxy/metrics"
-	"github.com/babs/mcp-auth-proxy/middleware"
-	"github.com/babs/mcp-auth-proxy/proxy"
-	"github.com/babs/mcp-auth-proxy/replay"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/config"
+	"github.com/babs/mcp-auth-proxy/v2/handlers"
+	"github.com/babs/mcp-auth-proxy/v2/internal/health"
+	"github.com/babs/mcp-auth-proxy/v2/internal/subjectlimiter"
+	"github.com/babs/mcp-auth-proxy/v2/metrics"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/proxy"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 )
 
 var (

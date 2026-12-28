@@ -28,7 +28,7 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/babs/mcp-auth-proxy/replay"
+	"github.com/babs/mcp-auth-proxy/v2/replay"
 )
 
 const (

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	tokenpkg "github.com/babs/mcp-auth-proxy/token"
+	tokenpkg "github.com/babs/mcp-auth-proxy/v2/token"
 	"go.uber.org/zap"
 )
 

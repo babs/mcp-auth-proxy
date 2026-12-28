@@ -14,9 +14,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/babs/mcp-auth-proxy/config"
-	"github.com/babs/mcp-auth-proxy/middleware"
-	"github.com/babs/mcp-auth-proxy/token"
+	"github.com/babs/mcp-auth-proxy/v2/config"
+	"github.com/babs/mcp-auth-proxy/v2/middleware"
+	"github.com/babs/mcp-auth-proxy/v2/token"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
